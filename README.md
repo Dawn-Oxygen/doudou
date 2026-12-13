@@ -1,17 +1,116 @@
-# doudou
+# 抖抖（Doudou）
 
-A new Flutter project.
+一个 Material Design 3 风格的抖音第三方只读客户端，使用 Flutter 编写，支持 Android、iOS、Windows 和 Web。
 
-## Getting Started
+> 非官方项目，与抖音、字节跳动无任何关联，仅供学习与个人使用。
 
-This project is a starting point for a Flutter application.
+## 功能
 
-A few resources to get you started if this is your first Flutter project:
+- 首页推荐 / 关注双流，长按左半屏临时加速，支持自动连播与沉浸模式
+- 搜索视频、用户、直播，带搜索联想与搜索历史
+- 评论区支持最热 / 最新排序、展开回复、图片与表情包预览、抖音官方表情
+- 私信会话列表、折叠群聊、未读角标、好友备注、发送文字与官方表情
+- 通知中心：点赞、评论、关注、@ 我
+- 直播播放与弹幕，Web 端内置 hls.js
+- 个人页作品、喜欢、收藏、观看历史、收藏夹、关注与粉丝
+- 话题、音乐、热榜、作者主页等详情页
+- Material Design 3 主题、动态取色、深色模式、字体缩放
+- 三类平台独立构建，产物通过 GitHub Actions Artifacts 分发
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## 平台
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+| 平台 | 状态 | 说明 |
+| --- | --- | --- |
+| Android | 支持 | 构建 release APK，默认使用 debug 签名 |
+| iOS | 支持 | 构建无签名 `.app`，需要自行签名安装 |
+| Windows | 支持 | 构建 x64 release 目录并打包 zip |
+| Web | 支持 | 附带同源代理，用于本地预览 |
+
+## 环境
+
+- Flutter `3.47.5`（stable）
+- Dart `3.13.4`
+
+主要依赖：`http`、`video_player`、`cached_network_image`、`shared_preferences`、`url_launcher`、`share_plus`、`path_provider`、`crypto`、`web`、`pointycastle`。
+
+## 快速开始
+
+```bash
+flutter pub get
+flutter run -d chrome
+```
+
+### 各平台构建
+
+```bash
+# Android
+flutter build apk --release
+
+# Windows
+flutter build windows --release
+
+# iOS（无签名）
+flutter build ios --release --no-codesign
+
+# Web
+flutter build web --release --no-wasm-dry-run
+```
+
+### 本地 Web 预览
+
+```bash
+node tool/preview_server.js
+```
+
+打开 `http://127.0.0.1:8080`。预览服务会为 `/aweme`、`/ttwid`、`/webid`、`/resolve`、`/media`、`/imapi`、`/live`、`/passport` 提供同源代理，避免浏览器 CORS 限制。
+
+### 测试
+
+```bash
+flutter analyze --no-pub
+flutter test --concurrency=1
+```
+
+## 登录
+
+在设置页粘贴抖音 Cookie（支持纯 Cookie 字符串、请求头、cURL、浏览器导出的 JSON 等多种格式）。Cookie 只保存在本机 `SharedPreferences` 中，不会上传到任何服务器。
+
+## GitHub Actions
+
+仓库包含四个独立工作流：
+
+- `build-android.yml`：构建 release APK，上传 `doudou-android`
+- `build-windows.yml`：构建 Windows release，上传 `doudou-windows`
+- `build-ios.yml`：构建无签名 iOS，上传 `doudou-ios`
+- `ci.yml`：执行 `flutter analyze` 与 `flutter test`
+
+三个平台互不依赖，可在 Actions 页面分别手动触发。构建完成后只上传 Artifacts，不发布 GitHub Release。
+
+## 参考的开源项目
+
+本项目的协议、接口字段与部分交互设计参考了以下项目：
+
+| 项目 | 许可证 | 参考内容 |
+| --- | --- | --- |
+| [Amor5207/douyin-tv](https://github.com/Amor5207/douyin-tv) | GPL-3.0 | `a_bogus` 签名（Abogus.java）、Dtrait、passport 登录流程、搜索参数、直播弹幕客户端 |
+| [xianyulolo8/douyin-spark](https://github.com/xianyulolo8/douyin-spark) | MIT | 私信 protobuf 信封、命令号（100 / 301 / 610 / 2043）、会话字段含义 |
+| [81199000/DouDuo](https://github.com/81199000/DouDuo) | 见仓库 | 私信字段实测结论、本机已读标记方案、通知接口 `is_mark_read` 参数 |
+| [hnlyzxf/douyin-emoji](https://hnlyzxf.github.io/douyin-emoji/) | 见仓库 | 仅用于核对抖音表情元数据（隐藏 / 限时表情与完整表情库），未引入其代码或图片资源 |
+| [EmojiCenter](https://www.emojicenter.com/zh/douyin-emojis/)、[Emojiall](https://www.emojiall.com/zh-hans/platform-douyin)、[HaoEmoji](https://www.haoemoji.com/) | 第三方资料站 | 表情名称与分类对照 |
+
+框架与设计规范：
+
+- [Flutter](https://flutter.dev/)
+- [Material Design 3](https://m3.material.io/)
+
+抖音表情、头像、视频、音乐等内容的版权归抖音及原作者所有；本项目未直接打包或分发这些资源。
+
+## 免责声明
+
+- 本项目仅用于学习 Flutter、Material Design 3 与网络协议分析，请勿用于商业用途。
+- 抖音接口可能随时变更或触发风控，本项目不保证长期可用。
+- 请遵守抖音的用户协议与相关法律法规，因使用本项目产生的一切后果由使用者自行承担。
+
+## 许可证
+
+本项目基于 [GNU General Public License v2.0](LICENSE) 开源。
