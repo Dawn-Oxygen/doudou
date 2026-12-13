@@ -44,16 +44,16 @@ flutter run -d chrome
 
 ```bash
 # Android
-flutter build apk --release
+flutter build apk --release --no-tree-shake-icons
 
 # Windows
-flutter build windows --release
+flutter build windows --release --no-tree-shake-icons
 
 # iOS（无签名 IPA）
-flutter build ios --release --no-codesign
+flutter build ios --release --no-codesign --no-tree-shake-icons
 
 # Web
-flutter build web --release --no-wasm-dry-run
+flutter build web --release --no-wasm-dry-run --no-tree-shake-icons
 ```
 
 ### 本地 Web 预览
