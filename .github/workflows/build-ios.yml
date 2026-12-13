@@ -18,7 +18,7 @@ env:
 
 jobs:
   build:
-    name: iOS (unsigned)
+    name: iOS (unsigned IPA)
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -30,12 +30,14 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
-      - name: Package
+      - name: Package IPA
         run: |
-          cd build/ios/iphoneos
-          ditto -c -k --sequesterRsrc --keepParent Runner.app ../../doudou-ios.zip
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          ditto -c -k --sequesterRsrc --keepParent Payload doudou-ios.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: doudou-ios
-          path: build/doudou-ios.zip
+          path: build/ios/ipa/doudou-ios.ipa
           if-no-files-found: error

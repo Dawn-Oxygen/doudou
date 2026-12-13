@@ -22,7 +22,7 @@
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
 | Android | 支持 | 构建 release APK，默认使用 debug 签名 |
-| iOS | 支持 | 构建无签名 `.app`，需要自行签名安装 |
+| iOS | 支持 | 构建无签名 `.ipa`，需要自行签名安装 |
 | Windows | 支持 | 构建 x64 release 目录并打包 zip |
 | Web | 支持 | 附带同源代理，用于本地预览 |
 
@@ -49,7 +49,7 @@ flutter build apk --release
 # Windows
 flutter build windows --release
 
-# iOS（无签名）
+# iOS（无签名 IPA）
 flutter build ios --release --no-codesign
 
 # Web
@@ -81,7 +81,7 @@ flutter test --concurrency=1
 
 - `build-android.yml`：构建 release APK，上传 `doudou-android`
 - `build-windows.yml`：构建 Windows release，上传 `doudou-windows`
-- `build-ios.yml`：构建无签名 iOS，上传 `doudou-ios`
+- `build-ios.yml`：构建无签名 IPA，上传 `doudou-ios`
 - `ci.yml`：执行 `flutter analyze` 与 `flutter test`
 
 三个平台互不依赖，可在 Actions 页面分别手动触发。构建完成后只上传 Artifacts，不发布 GitHub Release。
