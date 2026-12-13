@@ -22,12 +22,12 @@ class AppLogo extends StatelessWidget {
           height: compact ? 34 : 40,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: scheme.primary,
+            color: const Color(0xFFDAE2F9),
             borderRadius: BorderRadius.circular(12),
           ),
           child: CustomPaint(
             size: Size.square(compact ? 34 : 40),
-            painter: _MonogramD(color: scheme.onPrimary),
+            painter: const _MonogramD(color: Color(0xFF405F90)),
           ),
         ),
         if (!compact) ...[
