@@ -1,0 +1,454 @@
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../models/video_post.dart';
+import '../services/douyin_web_api.dart';
+import '../state/app_controller.dart';
+import '../widgets/common.dart';
+import '../widgets/post_grid.dart';
+import '../widgets/ui_kit.dart';
+import 'user_list_screen.dart';
+import 'video_feed_screen.dart';
+
+Future<void> showAuthorScreen(BuildContext context, VideoAuthor author) {
+  return Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => AuthorScreen(author: author)));
+}
+
+class AuthorScreen extends StatefulWidget {
+  const AuthorScreen({super.key, required this.author});
+
+  final VideoAuthor author;
+
+  @override
+  State<AuthorScreen> createState() => _AuthorScreenState();
+}
+
+class _AuthorScreenState extends State<AuthorScreen> {
+  final _scrollController = ScrollController();
+  late VideoAuthor _author;
+  List<VideoPost> _posts = const [];
+  String? _cursor;
+  String? _error;
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _author = widget.author;
+    _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.extentAfter < 600) _loadMore();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final api = AppScope.of(context).api;
+      final profile = await api.fetchUserProfile(_author.id);
+      final page = await api.fetchUserPosts(_author.id);
+      if (!mounted) return;
+      setState(() {
+        _author = profile;
+        _posts = page.items;
+        _cursor = page.cursor;
+        _hasMore = page.hasMore;
+        _loading = false;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '作者主页加载失败，请检查网络后重试';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await AppScope.of(context).api
+          .fetchUserPosts(_author.id, cursor: _cursor);
+      if (!mounted) return;
+      setState(() {
+        final known = _posts.map((post) => post.id).toSet();
+        _posts = [..._posts, ...page.items.where((post) => known.add(post.id))];
+        _cursor = page.cursor;
+        _hasMore = page.hasMore;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
+      showAppSnackBar(context, '更多作品加载失败');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = AppScope.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_author.nickname),
+        actions: [
+          IconButton(
+            onPressed: _author.webUrl.isEmpty
+                ? null
+                : () => launchUrl(
+                    Uri.parse(_author.webUrl),
+                    mode: LaunchMode.externalApplication,
+                  ),
+            icon: const Icon(Icons.open_in_new_rounded),
+            tooltip: '在抖音中打开',
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: CustomScrollView(
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(child: _buildHeader(context, controller)),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
+                child: SectionHeader(
+                  title: '作品',
+                  eyebrow: 'Posts',
+                  icon: Icons.grid_on_rounded,
+                  subtitle: '${_posts.length}${_hasMore ? '+' : ''} 条公开作品',
+                  action: _loadingMore
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : null,
+                ),
+              ),
+            ),
+            if (_loading)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null && _posts.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _ErrorState(message: _error!, onRetry: _load),
+              )
+            else if (_posts.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: const _EmptyState(),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                sliver: SliverLayoutBuilder(
+                  builder: (context, constraints) => SliverGrid(
+                    gridDelegate: PostGrid.delegateFor(
+                      constraints.crossAxisExtent,
+                      textScaler: MediaQuery.textScalerOf(context),
+                      density: AppScope.of(context).preferences.gridDensity,
+                      showDetails: AppScope.of(context)
+                          .preferences
+                          .showPostDetails,
+                    ),
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      return PostGridCard(
+                        post: _posts[index],
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => VideoFeedScreen(
+                              posts: _posts,
+                              initialIndex: index,
+                              title: _author.nickname,
+                            ),
+                          ),
+                        ),
+                      );
+                    }, childCount: _posts.length),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, AppController controller) {
+    final colors = Theme.of(context).colorScheme;
+    final following = controller.isFollowingAuthor(_author.id);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: HeroCard(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(2.5),
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF25F4EE), Color(0xFFFE2C55)],
+                    ),
+                  ),
+                  child: NetworkAvatar(url: _author.avatarUrl, size: 78),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              _author.nickname,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ),
+                          if (_author.verified) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.verified_rounded,
+                              size: 19,
+                              color: colors.primary,
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _author.uniqueId.isEmpty
+                            ? '抖音创作者'
+                            : '抖音号：${_author.uniqueId}',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 8),
+                      if (_author.signature.isNotEmpty)
+                        Text(
+                          _author.signature,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                _Stat(
+                  value: _author.followingCount,
+                  label: '关注',
+                  onTap: () => showUserListScreen(
+                    context,
+                    secUid: _author.id,
+                    title: '${_author.nickname} 的关注',
+                    followers: false,
+                  ),
+                ),
+                _Stat(
+                  value: _author.followerCount,
+                  label: '粉丝',
+                  onTap: () => showUserListScreen(
+                    context,
+                    secUid: _author.id,
+                    title: '${_author.nickname} 的粉丝',
+                    followers: true,
+                  ),
+                ),
+                _Stat(value: _author.totalLikes, label: '获赞'),
+                const Spacer(),
+                if (_author.contentCount > 0)
+                  Text(
+                    '${_author.contentCount} 个作品',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: colors.onSurfaceVariant),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: following
+                      ? FilledButton.tonalIcon(
+                          onPressed: () async {
+                            final ok = await controller.toggleAuthorFollow(
+                              _author.id,
+                            );
+                            if (!ok && context.mounted) {
+                              showAppSnackBar(context, '已在本机关注，抖音同步失败');
+                            }
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('已关注'),
+                        )
+                      : FilledButton.icon(
+                          onPressed: () async {
+                            final ok = await controller.toggleAuthorFollow(
+                              _author.id,
+                            );
+                            if (!ok && context.mounted) {
+                              showAppSnackBar(context, '已在本机关注，抖音同步失败');
+                            }
+                          },
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('关注'),
+                        ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton.icon(
+                  onPressed: _author.webUrl.isEmpty
+                      ? null
+                      : () => launchUrl(
+                          Uri.parse(_author.webUrl),
+                          mode: LaunchMode.externalApplication,
+                        ),
+                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                  label: const Text('抖音主页'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Stat extends StatelessWidget {
+  const _Stat({required this.value, required this.label, this.onTap});
+
+  final int value;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.only(right: 22, top: 2, bottom: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              formatCount(value),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorState extends StatelessWidget {
+  const _ErrorState({required this.message, required this.onRetry});
+
+  final String message;
+  final Future<void> Function() onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 42,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('重新加载'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.video_library_outlined,
+              size: 42,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '该主页暂无可展示的公开作品',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                height: 1.5,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

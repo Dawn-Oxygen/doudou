@@ -1,0 +1,256 @@
+import 'dart:convert';
+
+import 'package:doudou/models/video_post.dart';
+import 'package:doudou/screens/profile_screen.dart';
+import 'package:doudou/services/douyin_web_api.dart';
+import 'package:doudou/state/app_controller.dart';
+import 'package:doudou/theme/app_theme.dart';
+import 'package:doudou/widgets/post_grid.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+http.Response _json(Object body) => http.Response.bytes(
+  utf8.encode(jsonEncode(body)),
+  200,
+  headers: {'content-type': 'application/json; charset=utf-8'},
+);
+
+Map<String, dynamic> _remoteAweme() => {
+  'aweme_id': '7372484719360687401',
+  'desc': '账号作品',
+  'author': {'sec_uid': 'self-sec-uid', 'nickname': '抖抖主理人'},
+  'video': {
+    'play_addr': {
+      'url_list': ['https://example.com/video.mp4'],
+    },
+  },
+  'statistics': {'digg_count': 5},
+};
+
+VideoPost _post(String id) => VideoPost(
+  id: id,
+  description: '作品 $id',
+  author: VideoAuthor(id: 'author-$id', nickname: '作者', avatarUrl: ''),
+  coverUrl: '',
+  videoUrl: '',
+  webUrl: 'https://www.douyin.com/video/$id',
+  likeCount: 1,
+  commentCount: 0,
+  shareCount: 0,
+  collectCount: 0,
+  duration: const Duration(seconds: 10),
+);
+
+Future<AppController> _pumpProfile(
+  WidgetTester tester, {
+  double textScale = 1,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  final controller = AppController(
+    api: DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    ),
+  );
+  await controller.init();
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(
+    AppScope(
+      controller: controller,
+      child: MaterialApp(
+        theme: AppTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: const ProfileScreen(),
+      ),
+    ),
+  );
+  await tester.pump();
+  return controller;
+}
+
+void main() {
+  group('$ProfileScreen responsive layout', () {
+    final states = <String, (Size, double)>{
+      'narrow': (const Size(320, 568), 1),
+      'large text': (const Size(320, 568), 2),
+      'desktop': (const Size(1440, 900), 1),
+    };
+    for (final state in states.entries) {
+      testWidgets(
+        '${state.key} supports pinned tabs and visible folder actions',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = state.value.$1;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          final controller = await _pumpProfile(
+            tester,
+            textScale: state.value.$2,
+          );
+          for (var i = 0; i < 5; i++) {
+            await controller.createFolder('较长的收藏夹名称 $i');
+          }
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          await tester.drag(
+            find.byType(NestedScrollView),
+            const Offset(0, -900),
+          );
+          await tester.pumpAndSettle();
+          final header = tester.widget<SliverPersistentHeader>(
+            find.byType(SliverPersistentHeader),
+          );
+          expect(header.pinned, isTrue);
+          final savedTab = find.widgetWithText(Tab, '收藏');
+          await tester.ensureVisible(savedTab);
+          await tester.tap(savedTab);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final manage = find.byTooltip('管理收藏夹');
+          await tester.ensureVisible(manage);
+          expect(tester.getSize(manage).width, greaterThanOrEqualTo(48));
+          expect(tester.getSize(manage).height, greaterThanOrEqualTo(48));
+          await tester.tap(manage);
+          await tester.pumpAndSettle();
+          expect(find.text('收藏夹'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
+
+  testWidgets('个人页展示观看历史并支持清空', (tester) async {
+    final controller = await _pumpProfile(tester);
+    await controller.recordHistory(_post('history-1'));
+    await tester.pump();
+
+    expect(find.widgetWithText(Tab, '历史'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Tab, '历史'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近观看 1 条'), findsOneWidget);
+    expect(find.textContaining('作品 history-1'), findsOneWidget);
+
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '清空'));
+    await tester.pumpAndSettle();
+
+    expect(controller.historyPosts, isEmpty);
+    expect(find.text('看过的作品会自动记录在这里'), findsOneWidget);
+  });
+
+  testWidgets('登录后个人页展示抖音账号资料与关注粉丝数', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((request) async {
+          if (request.url.host == 'mcs.zijieapi.com') {
+            return _json({'e': 0, 'web_id': 'webid-123'});
+          }
+          if (request.url.path == '/aweme/v1/web/user/profile/self/') {
+            return _json({
+              'status_code': 0,
+              'user': {
+                'sec_uid': 'self-sec-uid',
+                'nickname': '抖抖主理人',
+                'unique_id': 'doudou_owner',
+                'signature': '记录值得停留的瞬间',
+                'custom_verify': '官方认证',
+                'following_count': 36,
+                'follower_count': 12800,
+                'total_favorited': 99000,
+                'avatar_thumb': {
+                  'url_list': [''],
+                },
+              },
+            });
+          }
+          if (request.url.path == '/aweme/v1/web/aweme/post/') {
+            return _json({
+              'status_code': 0,
+              'aweme_list': [_remoteAweme()],
+              'has_more': 0,
+            });
+          }
+          return http.Response('{}', 404);
+        }),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: ProfileScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('抖抖主理人'), findsOneWidget);
+    expect(find.text('抖音号：doudou_owner'), findsOneWidget);
+    expect(find.text('记录值得停留的瞬间'), findsOneWidget);
+    expect(find.text('36'), findsOneWidget);
+    expect(find.text('1.3万'), findsOneWidget);
+    expect(find.text('9.9万'), findsOneWidget);
+    expect(find.text('编辑资料'), findsNothing);
+    expect(find.text('抖音主页'), findsNothing);
+    expect(find.text('导入作品'), findsNothing);
+    expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ActionChip, '我的抖音作品'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PostGridCard), findsOneWidget);
+    expect(find.text('1 条'), findsOneWidget);
+  });
+
+  testWidgets('收藏 Tab 可新建收藏夹并筛选', (tester) async {
+    final controller = await _pumpProfile(tester);
+
+    await tester.tap(find.widgetWithText(Tab, '收藏'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ActionChip, '新建'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ActionChip, '新建'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '教程');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pumpAndSettle();
+
+    expect(controller.folders.single.name, '教程');
+    expect(find.text('教程 0'), findsOneWidget);
+    expect(find.textContaining('这个收藏夹还是空的'), findsOneWidget);
+  });
+
+  testWidgets('收藏 Tab 的抖音收藏入口在未登录时打开设置', (tester) async {
+    await _pumpProfile(tester);
+
+    await tester.tap(find.widgetWithText(Tab, '收藏'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ActionChip, '抖音收藏'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('接口与设置'), findsOneWidget);
+  });
+
+  testWidgets('历史 Tab 的云端历史入口在未登录时打开设置', (tester) async {
+    await _pumpProfile(tester);
+
+    await tester.tap(find.widgetWithText(Tab, '历史'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('查看云端历史'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看云端历史'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('接口与设置'), findsOneWidget);
+  });
+}

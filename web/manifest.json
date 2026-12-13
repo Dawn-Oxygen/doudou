@@ -1,0 +1,35 @@
+{
+    "name": "抖抖",
+    "short_name": "抖抖",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#FFF5F7",
+    "theme_color": "#405F90",
+    "description": "Material Design 3 风格的第三方抖音只读客户端",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

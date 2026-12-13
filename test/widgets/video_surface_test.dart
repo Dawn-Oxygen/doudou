@@ -1,0 +1,880 @@
+import 'dart:async';
+
+import 'package:doudou/models/app_preferences.dart';
+import 'package:doudou/models/video_post.dart';
+import 'package:doudou/services/douyin_web_api.dart';
+import 'package:doudou/state/app_controller.dart';
+import 'package:doudou/widgets/video_surface.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:video_player/video_player.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart'
+    as platform_interface;
+
+const _post = VideoPost(
+  id: 'video-surface-test',
+  description: '测试作品',
+  author: VideoAuthor(id: 'test-author', nickname: '作者', avatarUrl: ''),
+  coverUrl: '',
+  videoUrl: 'https://video.example.test/first.mp4',
+  playUrls: [
+    'https://video.example.test/first.mp4',
+    'https://video.example.test/second.mp4',
+  ],
+  webUrl: '',
+  likeCount: 0,
+  commentCount: 0,
+  shareCount: 0,
+  collectCount: 0,
+  duration: Duration(minutes: 2),
+);
+
+class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
+  final sources = <int, platform_interface.DataSource>{};
+  final streams = <int, StreamController<platform_interface.VideoEvent>>{};
+  final calls = <(String, int, Object?)>[];
+  final disposed = <int>[];
+  final positions = <int, Duration>{};
+  bool autoInitialize = true;
+  int positionReads = 0;
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<int?> createWithOptions(
+    platform_interface.VideoCreationOptions options,
+  ) async {
+    final id = sources.length;
+    sources[id] = options.dataSource;
+    streams[id] = StreamController<platform_interface.VideoEvent>(
+      onCancel: () async {},
+    );
+    if (autoInitialize) initializePlayer(id);
+    return id;
+  }
+
+  void initializePlayer(int id) {
+    streams[id]!.add(
+      platform_interface.VideoEvent(
+        eventType: platform_interface.VideoEventType.initialized,
+        duration: _post.duration,
+        size: const Size(1920, 1080),
+      ),
+    );
+  }
+
+  @override
+  Stream<platform_interface.VideoEvent> videoEventsFor(int playerId) =>
+      streams[playerId]!.stream;
+
+  @override
+  Future<void> dispose(int playerId) async {
+    disposed.add(playerId);
+  }
+
+  @override
+  Future<void> play(int playerId) async {
+    calls.add(('play', playerId, null));
+  }
+
+  @override
+  Future<void> pause(int playerId) async {
+    calls.add(('pause', playerId, null));
+  }
+
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {
+    calls.add(('loop', playerId, looping));
+  }
+
+  @override
+  Future<void> setPlaybackSpeed(int playerId, double speed) async {
+    calls.add(('speed', playerId, speed));
+  }
+
+  @override
+  Future<void> setVolume(int playerId, double volume) async {
+    calls.add(('volume', playerId, volume));
+  }
+
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {
+    positions[playerId] = position;
+    calls.add(('seek', playerId, position));
+  }
+
+  @override
+  Future<Duration> getPosition(int playerId) async {
+    positionReads += 1;
+    return positions[playerId] ?? Duration.zero;
+  }
+
+  @override
+  Widget buildViewWithOptions(platform_interface.VideoViewOptions options) =>
+      SizedBox(key: ValueKey('fake_video_${options.playerId}'));
+
+  Future<void> close() async {
+    for (final stream in streams.values) {
+      if (!stream.isClosed) await stream.close();
+    }
+  }
+}
+
+VideoPlayerController _player(WidgetTester tester) =>
+    tester.widget<VideoPlayer>(find.byType(VideoPlayer)).controller;
+
+Finder get _surface => find.byKey(const ValueKey('player_surface'));
+
+Future<void> _tapSurface(WidgetTester tester) async {
+  await tester.tap(_surface);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openOptions(WidgetTester tester) async {
+  final rect = tester.getRect(_surface);
+  await tester.longPressAt(
+    Offset(rect.left + rect.width * .75, rect.center.dy),
+  );
+  await tester.pumpAndSettle();
+  // 第一个是声音开关，第二个是弹幕开关。
+  expect(find.byType(SwitchListTile), findsNWidgets(2));
+  expect(
+    find.byType(ChoiceChip),
+    findsNWidgets(AppPreferences.playbackSpeeds.length),
+  );
+}
+
+Future<void> _closeOptions(WidgetTester tester) async {
+  Navigator.of(tester.element(find.byType(ChoiceChip).first)).pop();
+  await tester.pumpAndSettle();
+  expect(find.byType(ChoiceChip), findsNothing);
+}
+
+void _expectFit(WidgetTester tester, VideoFit fit) {
+  final fitted = find.descendant(
+    of: _surface,
+    matching: find.byType(FittedBox),
+  );
+  expect(fitted, findsOneWidget);
+  final widget = tester.widget<FittedBox>(fitted);
+  expect(widget.fit, fit.fit);
+  expect(widget.clipBehavior, Clip.hardEdge);
+  final blackBackground = find.ancestor(
+    of: fitted,
+    matching: find.byWidgetPredicate(
+      (widget) => widget is ColoredBox && widget.color == Colors.black,
+    ),
+  );
+  expect(blackBackground, findsOneWidget);
+  final videoSize = widget.child! as SizedBox;
+  expect(videoSize.width, 1920);
+  expect(videoSize.height, 1080);
+}
+
+void _surfaceTest(
+  String name,
+  Future<void> Function(WidgetTester tester) body,
+) {
+  testWidgets(name, (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    try {
+      await body(tester);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpAndSettle();
+    }
+  });
+}
+
+void main() {
+  group('$VideoSurface', () {
+    late platform_interface.VideoPlayerPlatform originalPlatform;
+    late _FakeVideoPlayerPlatform platform;
+    late AppController app;
+    late List<Uri> apiRequests;
+
+    setUp(() {
+      originalPlatform = platform_interface.VideoPlayerPlatform.instance;
+      platform = _FakeVideoPlayerPlatform();
+      platform_interface.VideoPlayerPlatform.instance = platform;
+      apiRequests = <Uri>[];
+      app = AppController(
+        api: DouyinWebApi(
+          client: MockClient((request) async {
+            apiRequests.add(request.url);
+            return http.Response('{}', 404);
+          }),
+        ),
+      );
+    });
+
+    tearDown(() async {
+      try {
+        await platform.close();
+        expect(platform.disposed, unorderedEquals(platform.sources.keys));
+        // 弹幕与会话是播放器的正常后台请求；除此以外不应触碰任何业务接口。
+        final unexpected = apiRequests.where((url) {
+          if (url.host == 'ttwid.bytedance.com') return false;
+          if (url.host == 'mcs.zijieapi.com') return false;
+          if (url.path.contains('/danmaku/')) return false;
+          return true;
+        });
+        expect(unexpected, isEmpty);
+      } finally {
+        app.dispose();
+        platform_interface.VideoPlayerPlatform.instance = originalPlatform;
+      }
+    });
+
+    Future<void> pumpSurface(
+      WidgetTester tester, {
+      AppPreferences? preferences,
+      bool active = true,
+      VideoPost post = _post,
+      double textScale = 1,
+      VoidCallback? onCompleted,
+    }) async {
+      if (preferences != null) await app.updatePreferences(preferences);
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(textScale)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: VideoSurface(
+                post: post,
+                active: active,
+                onCompleted: onCompleted,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final states = <String, (AppPreferences, bool)>{
+      for (final autoPlay in [true, false])
+        for (final loop in [true, false])
+          for (final fit in VideoFit.values)
+            for (final active in [true, false])
+              'autoPlay=$autoPlay loop=$loop fit=${fit.name} active=$active': (
+                AppPreferences(
+                  autoPlay: autoPlay,
+                  loopPlayback: loop,
+                  playbackSpeed: autoPlay ? 1 : 1.25,
+                  videoFit: fit,
+                ),
+                active,
+              ),
+    };
+
+    for (final state in states.entries) {
+      _surfaceTest('initial state ${state.key}', (tester) async {
+        final preferences = state.value.$1;
+        final active = state.value.$2;
+        await pumpSurface(tester, preferences: preferences, active: active);
+        final player = _player(tester);
+        final id = player.playerId;
+        final shouldPlay = active && preferences.autoPlay;
+        expect(player.value.isInitialized, isTrue);
+        expect(player.value.volume, 1);
+        expect(player.value.isPlaying, shouldPlay);
+        expect(player.value.isLooping, preferences.loopPlayback);
+        expect(player.value.playbackSpeed, preferences.playbackSpeed);
+        expect(platform.sources, hasLength(1));
+        expect(
+          platform.sources[id]!.sourceType,
+          platform_interface.DataSourceType.network,
+        );
+        expect(platform.sources[id]!.uri, _post.playUrls.first);
+        expect(platform.sources[id]!.httpHeaders, {
+          'User-Agent': 'Mozilla/5.0',
+          'Referer': 'https://www.douyin.com/',
+        });
+        expect(platform.calls.where((call) => call.$1 == 'volume'), [
+          ('volume', id, 1.0),
+        ]);
+        expect(platform.calls.where((call) => call.$1 == 'loop').last, (
+          'loop',
+          id,
+          preferences.loopPlayback,
+        ));
+        expect(
+          platform.calls.where((call) => call.$1 == 'play'),
+          shouldPlay ? [('play', id, null)] : isEmpty,
+        );
+        expect(
+          platform.calls.where((call) => call.$1 == 'speed'),
+          shouldPlay ? [('speed', id, preferences.playbackSpeed)] : isEmpty,
+        );
+        expect(
+          find.byIcon(Icons.play_arrow_rounded),
+          shouldPlay ? findsNothing : findsOneWidget,
+        );
+        _expectFit(tester, preferences.videoFit);
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.byType(SwitchListTile), findsNothing);
+        expect(find.byIcon(Icons.speed_rounded), findsNothing);
+        expect(find.byIcon(Icons.volume_up_rounded), findsNothing);
+        expect(find.byIcon(Icons.volume_off_rounded), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    _surfaceTest(
+      'autoplay disabled still allows repeated manual play and pause',
+      (tester) async {
+        const preferences = AppPreferences(
+          autoPlay: false,
+          loopPlayback: false,
+          playbackSpeed: 1.25,
+          videoFit: VideoFit.contain,
+        );
+        await pumpSurface(tester, preferences: preferences);
+        final player = _player(tester);
+        for (var cycle = 0; cycle < 2; cycle++) {
+          platform.calls.clear();
+          await _tapSurface(tester);
+          expect(player.value.isPlaying, isTrue);
+          expect(platform.calls, [
+            ('play', player.playerId, null),
+            ('speed', player.playerId, 1.25),
+          ]);
+          platform.calls.clear();
+          await _tapSurface(tester);
+          expect(player.value.isPlaying, isFalse);
+          expect(platform.calls, [('pause', player.playerId, null)]);
+        }
+        expect(app.preferences, same(preferences));
+        expect(platform.sources, hasLength(1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    for (final autoPlay in [true, false]) {
+      _surfaceTest(
+        'active transitions honor autoPlay=$autoPlay and pause on exit',
+        (tester) async {
+          await pumpSurface(
+            tester,
+            preferences: AppPreferences(autoPlay: autoPlay),
+            active: false,
+          );
+          final player = _player(tester);
+          for (var cycle = 0; cycle < 2; cycle++) {
+            platform.calls.clear();
+            await pumpSurface(tester, active: true);
+            expect(_player(tester), same(player));
+            expect(player.value.isPlaying, autoPlay);
+            expect(
+              platform.calls,
+              autoPlay
+                  ? [
+                      ('play', player.playerId, null),
+                      ('speed', player.playerId, 1.0),
+                    ]
+                  : [('pause', player.playerId, null)],
+            );
+            if (!autoPlay) await _tapSurface(tester);
+            platform.calls.clear();
+            await pumpSurface(tester, active: false);
+            expect(player.value.isPlaying, isFalse);
+            expect(platform.calls, [('pause', player.playerId, null)]);
+            platform.calls.clear();
+            await tester.pump(const Duration(seconds: 1));
+            await pumpSurface(tester, active: false);
+            expect(platform.calls, isEmpty);
+            expect(player.value.isPlaying, isFalse);
+          }
+          expect(platform.sources, hasLength(1));
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    _surfaceTest('autoplay preference toggles apply immediately while active', (
+      tester,
+    ) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      platform.calls.clear();
+      await app.updatePreferences(app.preferences.copyWith(autoPlay: false));
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isFalse);
+      expect(platform.calls, [('pause', player.playerId, null)]);
+      await _tapSurface(tester);
+      expect(player.value.isPlaying, isTrue);
+      await _tapSurface(tester);
+      expect(player.value.isPlaying, isFalse);
+      platform.calls.clear();
+      await app.updatePreferences(app.preferences.copyWith(autoPlay: true));
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isTrue);
+      expect(platform.calls, [
+        ('play', player.playerId, null),
+        ('speed', player.playerId, 1.0),
+      ]);
+      expect(_player(tester), same(player));
+      expect(platform.sources, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('preference changes never start an inactive player', (
+      tester,
+    ) async {
+      await pumpSurface(
+        tester,
+        preferences: const AppPreferences(autoPlay: false),
+        active: false,
+      );
+      final player = _player(tester);
+      platform.calls.clear();
+      await app.updatePreferences(
+        app.preferences.copyWith(
+          autoPlay: true,
+          loopPlayback: false,
+          playbackSpeed: 1.5,
+          videoFit: VideoFit.contain,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isFalse);
+      expect(player.value.isLooping, isFalse);
+      expect(player.value.playbackSpeed, 1.5);
+      expect(platform.calls, [('loop', player.playerId, false)]);
+      _expectFit(tester, VideoFit.contain);
+      platform.calls.clear();
+      await app.updatePreferences(app.preferences.copyWith(autoPlay: false));
+      await tester.pumpAndSettle();
+      expect(platform.calls, isEmpty);
+      await pumpSurface(tester, active: true);
+      expect(player.value.isPlaying, isFalse);
+      expect(platform.sources, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final autoPlay in [true, false]) {
+      _surfaceTest(
+        'rebuilds and unrelated notifications preserve pause and temporary speed with autoPlay=$autoPlay',
+        (tester) async {
+          await pumpSurface(
+            tester,
+            preferences: AppPreferences(autoPlay: autoPlay),
+          );
+          final player = _player(tester);
+          if (!autoPlay) await _tapSurface(tester);
+          await _openOptions(tester);
+          await tester.tap(find.byKey(const ValueKey('player_speed_2.0')));
+          await tester.pumpAndSettle();
+          await _closeOptions(tester);
+          expect(player.value.playbackSpeed, 2);
+          await _tapSurface(tester);
+          expect(player.value.isPlaying, isFalse);
+          platform.calls.clear();
+          await pumpSurface(tester);
+          expect(player.value.isPlaying, isFalse);
+          expect(player.value.playbackSpeed, 2);
+          expect(platform.calls, isEmpty);
+          await app.updatePreferences(
+            app.preferences.copyWith(
+              color: AppColor.teal,
+              textScale: 1.3,
+              gridDensity: GridDensity.compact,
+              showPostDetails: false,
+              recordWatchHistory: false,
+              recordSearchHistory: false,
+              startupPage: StartupPage.profile,
+            ),
+          );
+          await tester.pumpAndSettle();
+          await app.saveProfile(name: '新名字', bio: '新简介');
+          await tester.pumpAndSettle();
+          await app.clearHistory();
+          await tester.pumpAndSettle();
+          expect(platform.calls, isEmpty);
+          expect(player.value.isPlaying, isFalse);
+          expect(player.value.playbackSpeed, 2);
+          expect(app.preferences.playbackSpeed, 1);
+          await app.updatePreferences(
+            app.preferences.copyWith(
+              loopPlayback: false,
+              videoFit: VideoFit.contain,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(platform.calls, [('loop', player.playerId, false)]);
+          expect(player.value.isPlaying, isFalse);
+          expect(player.value.playbackSpeed, 2);
+          _expectFit(tester, VideoFit.contain);
+          expect(_player(tester), same(player));
+          expect(platform.sources, hasLength(1));
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    _surfaceTest(
+      'live loop speed and fit updates reuse the playing controller',
+      (tester) async {
+        await pumpSurface(tester);
+        final player = _player(tester);
+        final id = player.playerId;
+        for (final loop in [false, true]) {
+          platform.calls.clear();
+          await app.updatePreferences(
+            app.preferences.copyWith(loopPlayback: loop),
+          );
+          await tester.pumpAndSettle();
+          expect(player.value.isLooping, loop);
+          expect(player.value.isPlaying, isTrue);
+          expect(platform.calls, [('loop', id, loop)]);
+          expect(_player(tester), same(player));
+        }
+        for (final speed in [1.25, 0.75, 1.0]) {
+          platform.calls.clear();
+          await app.updatePreferences(
+            app.preferences.copyWith(playbackSpeed: speed),
+          );
+          await tester.pumpAndSettle();
+          expect(player.value.playbackSpeed, speed);
+          expect(player.value.isPlaying, isTrue);
+          expect(platform.calls, [('speed', id, speed)]);
+          expect(_player(tester), same(player));
+        }
+        for (final fit in [VideoFit.contain, VideoFit.cover]) {
+          platform.calls.clear();
+          await app.updatePreferences(app.preferences.copyWith(videoFit: fit));
+          await tester.pumpAndSettle();
+          _expectFit(tester, fit);
+          expect(platform.calls, isEmpty);
+          expect(player.value.isPlaying, isTrue);
+          expect(_player(tester), same(player));
+        }
+        expect(platform.sources, hasLength(1));
+        expect(platform.disposed, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    _surfaceTest('speed changes while manually paused apply on the next play', (
+      tester,
+    ) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      await _tapSurface(tester);
+      platform.calls.clear();
+      await app.updatePreferences(
+        app.preferences.copyWith(playbackSpeed: 1.25),
+      );
+      await tester.pumpAndSettle();
+      expect(player.value.playbackSpeed, 1.25);
+      expect(player.value.isPlaying, isFalse);
+      expect(platform.calls, isEmpty);
+      await _tapSurface(tester);
+      expect(platform.calls, [
+        ('play', player.playerId, null),
+        ('speed', player.playerId, 1.25),
+      ]);
+      expect(_player(tester), same(player));
+      expect(platform.sources, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest(
+      'initialization uses the latest preferences after a delayed event',
+      (tester) async {
+        platform.autoInitialize = false;
+        await pumpSurface(tester);
+        expect(find.byType(VideoPlayer), findsNothing);
+        expect(find.byIcon(Icons.more_horiz), findsOneWidget);
+        await tester.longPress(_surface);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        await _tapSurface(tester);
+        expect(platform.calls, isEmpty);
+        const latest = AppPreferences(
+          autoPlay: false,
+          loopPlayback: false,
+          playbackSpeed: 1.25,
+          videoFit: VideoFit.contain,
+        );
+        await app.updatePreferences(latest);
+        await tester.pumpAndSettle();
+        platform.initializePlayer(0);
+        await tester.pumpAndSettle();
+        final player = _player(tester);
+        expect(player.value.isInitialized, isTrue);
+        expect(player.value.isPlaying, isFalse);
+        expect(player.value.isLooping, isFalse);
+        expect(player.value.playbackSpeed, 1.25);
+        expect(platform.calls.where((call) => call.$1 == 'play'), isEmpty);
+        _expectFit(tester, VideoFit.contain);
+        await _tapSurface(tester);
+        expect(platform.calls.last, ('speed', player.playerId, 1.25));
+        expect(platform.sources, hasLength(1));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    for (final speed in AppPreferences.playbackSpeeds) {
+      _surfaceTest(
+        'long press speed $speed calls the platform without saving it',
+        (tester) async {
+          const defaults = AppPreferences(playbackSpeed: 1.25);
+          await pumpSurface(tester, preferences: defaults);
+          final player = _player(tester);
+          var preferenceNotifications = 0;
+          app.preferencesNotifier.addListener(() => preferenceNotifications++);
+          await _openOptions(tester);
+          expect(AppPreferences.playbackSpeeds, [
+            0.5,
+            0.75,
+            1.0,
+            1.25,
+            1.5,
+            2.0,
+            3.0,
+          ]);
+          for (final option in AppPreferences.playbackSpeeds) {
+            final chip = tester.widget<ChoiceChip>(
+              find.byKey(ValueKey('player_speed_$option')),
+            );
+            expect(chip.label, isA<Text>());
+            expect((chip.label as Text).data, '${option}x');
+            expect(chip.selected, option == defaults.playbackSpeed);
+          }
+          platform.calls.clear();
+          await tester.tap(find.byKey(ValueKey('player_speed_$speed')));
+          await tester.pumpAndSettle();
+          expect(platform.calls, [('speed', player.playerId, speed)]);
+          expect(player.value.playbackSpeed, speed);
+          expect(player.value.isPlaying, isTrue);
+          for (final option in AppPreferences.playbackSpeeds) {
+            expect(
+              tester
+                  .widget<ChoiceChip>(
+                    find.byKey(ValueKey('player_speed_$option')),
+                  )
+                  .selected,
+              option == speed,
+            );
+          }
+          expect(preferenceNotifications, 0);
+          expect(app.preferences, same(defaults));
+          expect(app.preferences.toJson(), defaults.toJson());
+          await _closeOptions(tester);
+          await _openOptions(tester);
+          expect(
+            tester
+                .widget<ChoiceChip>(find.byKey(ValueKey('player_speed_$speed')))
+                .selected,
+            isTrue,
+          );
+          expect(_player(tester), same(player));
+          expect(platform.sources, hasLength(1));
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    _surfaceTest('长按视频左侧临时加速，松手恢复原倍速', (tester) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      expect(player.value.playbackSpeed, 1);
+
+      final rect = tester.getRect(_surface);
+      final gesture = await tester.startGesture(
+        Offset(rect.left + rect.width * .25, rect.center.dy),
+      );
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(player.value.playbackSpeed, 2);
+      expect(find.text('2.0x 加速中'), findsOneWidget);
+
+      await gesture.up();
+      await tester.pump();
+      expect(player.value.playbackSpeed, 1);
+      expect(find.text('2.0x 加速中'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('自动连播开启时关闭循环，播完只回调一次', (tester) async {
+      var completed = 0;
+      await pumpSurface(
+        tester,
+        preferences: const AppPreferences(autoPlayNext: true),
+        onCompleted: () => completed++,
+      );
+      final player = _player(tester);
+      final id = player.playerId;
+      expect(player.value.isLooping, isFalse);
+      expect(platform.calls, contains(('loop', id, false)));
+
+      void finish() {
+        platform.streams[id]!.add(
+          platform_interface.VideoEvent(
+            eventType: platform_interface.VideoEventType.completed,
+          ),
+        );
+      }
+
+      finish();
+      await tester.pump();
+      await tester.pump();
+      expect(completed, 1);
+
+      finish();
+      await tester.pump();
+      await tester.pump();
+      expect(completed, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest(
+      'sound switch sends mute and unmute without changing preferences',
+      (tester) async {
+        await pumpSurface(tester);
+        final player = _player(tester);
+        final defaults = app.preferences;
+        await _openOptions(tester);
+        expect(
+          tester
+              .widget<SwitchListTile>(find.byType(SwitchListTile).first)
+              .value,
+          isTrue,
+        );
+        expect(find.text('声音'), findsOneWidget);
+        expect(find.text('已开启'), findsOneWidget);
+        for (final enabled in [false, true]) {
+          platform.calls.clear();
+          await tester.tap(find.byType(SwitchListTile).first);
+          await tester.pumpAndSettle();
+          final volume = enabled ? 1.0 : 0.0;
+          expect(platform.calls, [('volume', player.playerId, volume)]);
+          expect(player.value.volume, volume);
+          expect(player.value.isPlaying, isTrue);
+          expect(
+            tester
+                .widget<SwitchListTile>(find.byType(SwitchListTile).first)
+                .value,
+            enabled,
+          );
+          expect(find.text(enabled ? '已开启' : '当前静音'), findsOneWidget);
+          expect(app.preferences, same(defaults));
+        }
+        await _closeOptions(tester);
+        expect(find.byIcon(Icons.volume_up_rounded), findsNothing);
+        expect(find.byIcon(Icons.volume_off_rounded), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    _surfaceTest(
+      'long press retains the source menu and switches the real data source',
+      (tester) async {
+        const defaults = AppPreferences(
+          autoPlay: false,
+          loopPlayback: false,
+          playbackSpeed: 1.25,
+          videoFit: VideoFit.contain,
+        );
+        await pumpSurface(tester, preferences: defaults);
+        final original = _player(tester);
+        await _openOptions(tester);
+        expect(find.text('当前源 1 · 共 2 个地址'), findsOneWidget);
+        await tester.tap(find.text('切换播放源'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ChoiceChip), findsNothing);
+        expect(find.text('源 1 · 当前'), findsOneWidget);
+        expect(find.text('源 2'), findsOneWidget);
+        await tester.tap(find.text('源 2'));
+        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pumpAndSettle();
+        final replacement = _player(tester);
+        expect(replacement, isNot(same(original)));
+        expect(platform.disposed, [original.playerId]);
+        expect(platform.sources, hasLength(2));
+        expect(platform.sources[replacement.playerId]!.uri, _post.playUrls[1]);
+        expect(replacement.value.isPlaying, isFalse);
+        expect(replacement.value.isLooping, isFalse);
+        expect(replacement.value.playbackSpeed, 1.25);
+        expect(replacement.value.volume, 1);
+        _expectFit(tester, VideoFit.contain);
+        expect(app.preferences, same(defaults));
+        await _openOptions(tester);
+        expect(find.text('当前源 2 · 共 2 个地址'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    _surfaceTest(
+      'single-source posts keep sound and speed but omit source switching',
+      (tester) async {
+        final singleSource = VideoPost.fromSnapshot({
+          ..._post.toJson(),
+          'playUrls': [_post.videoUrl],
+        });
+        await pumpSurface(tester, post: singleSource);
+        await _openOptions(tester);
+        expect(find.text('声音'), findsOneWidget);
+        expect(find.text('播放速度'), findsOneWidget);
+        expect(find.text('切换播放源'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    _surfaceTest('unmount disposes the player and stops position polling', (
+      tester,
+    ) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(platform.positionReads, greaterThan(0));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(platform.disposed, [player.playerId]);
+      final reads = platform.positionReads;
+      await tester.pump(const Duration(seconds: 1));
+      expect(platform.positionReads, reads);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('320px large text options remain usable without overflow', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await pumpSurface(tester, textScale: 2.6);
+      await _openOptions(tester);
+      expect(tester.takeException(), isNull);
+      final speedControl = find.byKey(const ValueKey('player_speed_2.0'));
+      await tester.ensureVisible(speedControl);
+      await tester.pumpAndSettle();
+      await tester.tap(speedControl);
+      await tester.pumpAndSettle();
+      expect(_player(tester).value.playbackSpeed, 2);
+      await tester.ensureVisible(find.byType(SwitchListTile).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(SwitchListTile).first);
+      await tester.pumpAndSettle();
+      expect(_player(tester).value.volume, 0);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

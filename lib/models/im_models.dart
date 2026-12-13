@@ -1,0 +1,654 @@
+import 'dart:convert';
+
+/// 私信会话里的一位成员。
+class ImParticipant {
+  const ImParticipant({required this.uid, this.secUid = ''});
+
+  final BigInt uid;
+  final String secUid;
+}
+
+/// 抖音网页私信会话。
+///
+/// 字段含义参考 xianyulolo8/douyin-spark 与 81199000/DouDuo 的实测结论：
+/// 会话 id 形如 `0:1:<uidA>:<uidB>`（单聊）或 `0:2:<id>`（群聊）。
+class ImConversation {
+  ImConversation({
+    required this.id,
+    required this.shortId,
+    required this.type,
+    this.ticket = '',
+    this.name = '',
+    this.remark = '',
+    this.avatar = '',
+    this.badge = 0,
+    this.readBadge = 0,
+    this.pinned = false,
+    this.muted = false,
+    this.mode = 0,
+    this.coreExt = const {},
+    this.settingExt = const {},
+    this.participants = const [],
+    this.lastMessage,
+    BigInt? peerUid,
+    this.peerSecUid = '',
+  }) : peerUid = peerUid ?? BigInt.zero;
+
+  final String id;
+  final BigInt shortId;
+
+  /// 1 单聊 / 2 群聊。
+  final int type;
+  final String ticket;
+  final String name;
+
+  /// 抖音好友备注；单聊优先展示备注名。
+  final String remark;
+  final String avatar;
+  final int badge;
+  final int readBadge;
+  final bool pinned;
+  final bool muted;
+  final int mode;
+  final Map<String, String> coreExt;
+  final Map<String, String> settingExt;
+  final List<ImParticipant> participants;
+  final ImMessage? lastMessage;
+  final BigInt peerUid;
+  final String peerSecUid;
+
+  bool get isGroup => type == 2;
+
+  int get unread => (badge - readBadge).clamp(0, 9999);
+
+  /// 官方私信列表会折叠的会话：折叠箱、非本应用可见、陌生人且只有系统提示。
+  bool get hiddenInMainList {
+    if (isFolded) return true;
+    final apps = coreExt['a:visible_app_id'] ?? '';
+    if (apps.isNotEmpty &&
+        !apps.split(',').map((item) => item.trim()).contains('6383')) {
+      return true;
+    }
+    if (type == 1 && mode != 0 && (lastMessage?.isSystem ?? true)) return true;
+    return false;
+  }
+
+  /// 被用户折叠的群聊/会话。
+  bool get isFolded => settingExt['a:s_is_folded'] == '1';
+
+  String get displayName {
+    if (remark.isNotEmpty) return remark;
+    if (name.isNotEmpty) return name;
+    if (isGroup) return '群聊';
+    if (lastMessage != null && !lastMessage!.isSystem) {
+      return lastMessage!.senderName.isEmpty ? '私信' : lastMessage!.senderName;
+    }
+    return '私信';
+  }
+
+  String get preview => lastMessage?.preview ?? '还没有消息';
+
+  ImConversation copyWith({
+    String? ticket,
+    String? name,
+    String? remark,
+    String? avatar,
+    int? badge,
+    int? readBadge,
+    bool? pinned,
+    bool? muted,
+    ImMessage? lastMessage,
+    BigInt? peerUid,
+    String? peerSecUid,
+  }) {
+    return ImConversation(
+      id: id,
+      shortId: shortId,
+      type: type,
+      ticket: ticket ?? this.ticket,
+      name: name ?? this.name,
+      remark: remark ?? this.remark,
+      avatar: avatar ?? this.avatar,
+      badge: badge ?? this.badge,
+      readBadge: readBadge ?? this.readBadge,
+      pinned: pinned ?? this.pinned,
+      muted: muted ?? this.muted,
+      mode: mode,
+      coreExt: coreExt,
+      settingExt: settingExt,
+      participants: participants,
+      lastMessage: lastMessage ?? this.lastMessage,
+      peerUid: peerUid ?? this.peerUid,
+      peerSecUid: peerSecUid ?? this.peerSecUid,
+    );
+  }
+
+  /// 单聊补全对方 uid / sec_uid。
+  ///
+  /// 会话本身只带群头像，单聊头像需要根据对方 sec_uid 再拉用户资料；
+  /// 优先取会话参与者列表，其次取最后一条对方消息里的 sec_sender。
+  ImConversation withResolvedPeer(BigInt selfUid) {
+    if (type != 1) return this;
+    final parts = id
+        .split(':')
+        .map(BigInt.tryParse)
+        .whereType<BigInt>()
+        .toList();
+    if (parts.length < 4) return this;
+    final a = parts[2];
+    final b = parts[3];
+    final peer = selfUid == BigInt.zero ? a : (a == selfUid ? b : a);
+    if (peer <= BigInt.zero) return this;
+    var sec = peerSecUid;
+    if (sec.isEmpty) {
+      for (final participant in participants) {
+        if (participant.uid == peer && participant.secUid.isNotEmpty) {
+          sec = participant.secUid;
+          break;
+        }
+      }
+    }
+    final last = lastMessage;
+    if (sec.isEmpty &&
+        last != null &&
+        last.sender == peer &&
+        last.secSender.isNotEmpty) {
+      sec = last.secSender;
+    }
+    return copyWith(peerUid: peer, peerSecUid: sec);
+  }
+}
+
+/// 私信消息正文的展示分类。
+sealed class ImMessageBody {
+  const ImMessageBody();
+
+  String get preview;
+}
+
+class ImTextBody extends ImMessageBody {
+  const ImTextBody(this.text);
+
+  final String text;
+
+  @override
+  String get preview => text;
+}
+
+class ImStickerBody extends ImMessageBody {
+  const ImStickerBody({this.url = '', this.width = 0, this.height = 0});
+
+  final String url;
+  final int width;
+  final int height;
+
+  @override
+  String get preview => '[表情]';
+}
+
+class ImImageBody extends ImMessageBody {
+  const ImImageBody({this.url = '', this.width = 0, this.height = 0});
+
+  final String url;
+  final int width;
+  final int height;
+
+  @override
+  String get preview => '[图片]';
+}
+
+class ImVideoBody extends ImMessageBody {
+  const ImVideoBody({this.itemId = '', this.cover = '', this.title = ''});
+
+  final String itemId;
+  final String cover;
+  final String title;
+
+  @override
+  String get preview => title.isEmpty ? '[视频]' : '[视频] $title';
+}
+
+class ImSystemBody extends ImMessageBody {
+  const ImSystemBody(this.text);
+
+  final String text;
+
+  @override
+  String get preview => text;
+}
+
+class ImUnsupportedBody extends ImMessageBody {
+  const ImUnsupportedBody(this.aweType);
+
+  final int aweType;
+
+  @override
+  String get preview => '[消息]';
+}
+
+/// 抖音私信消息。
+class ImMessage {
+  ImMessage({
+    required this.serverId,
+    required this.type,
+    required this.sender,
+    required this.createdMs,
+    required this.content,
+    this.secSender = '',
+    BigInt? index,
+    this.status = 0,
+    this.clientId = '',
+    this.ext = const {},
+    this.senderName = '',
+  }) : index = index ?? BigInt.zero;
+
+  final BigInt serverId;
+
+  /// 7 = 普通消息，content 里的 aweType 区分文字 / 表情 / 卡片。
+  final int type;
+  final BigInt sender;
+  final int createdMs;
+  final String content;
+  final String secSender;
+  final BigInt index;
+  final int status;
+  final String clientId;
+  final Map<String, String> ext;
+  final String senderName;
+
+  bool get isSystem =>
+      type == 1 || type == 1006 || ext['a:is_server'] == 'true';
+
+  bool visibleTo(BigInt me) {
+    if (status == 1 || type >= 50000) return false;
+    if (me <= BigInt.zero) return true;
+    final mine = '$me';
+    final visible = ext['s:visible'] ?? '';
+    if (visible.isNotEmpty) {
+      return visible.split(',').contains(mine);
+    }
+    final invisible = ext['s:invisible'] ?? '';
+    if (invisible.isNotEmpty) {
+      return !invisible.split(',').contains(mine);
+    }
+    return true;
+  }
+
+  String get id => serverId > BigInt.zero ? '$serverId' : clientId;
+
+  DateTime get createdAt => DateTime.fromMillisecondsSinceEpoch(
+    createdMs == 0 ? DateTime.now().millisecondsSinceEpoch : createdMs,
+  );
+
+  Map<String, dynamic> get json {
+    if (content.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(content);
+      return decoded is Map<String, dynamic> ? decoded : const {};
+    } on FormatException {
+      return const {};
+    }
+  }
+
+  String? get text {
+    final value = json['text'];
+    return value is String ? value : null;
+  }
+
+  ImMessageBody get body {
+    final data = json;
+    final aweType = _int(data['aweType']);
+    String urlOf(String key) {
+      final raw = data[key];
+      if (raw is Map) {
+        final list = raw['url_list'];
+        if (list is List && list.isNotEmpty) return '${list.first}';
+      }
+      return '';
+    }
+
+    int intOf(String key) => _int(data[key]);
+
+    if (isSystem) {
+      final text =
+          _string(data['text']) ??
+          _string(data['tips']) ??
+          _string(data['hint_content']) ??
+          '';
+      return ImSystemBody(text.isEmpty ? '[系统消息]' : text);
+    }
+    if ((type == 7 || aweType == 700 || aweType == 0) &&
+        data['text'] is String) {
+      return ImTextBody(data['text'] as String);
+    }
+    if (aweType >= 500 && aweType <= 599) {
+      return ImStickerBody(
+        url: urlOf('url'),
+        width: intOf('width'),
+        height: intOf('height'),
+      );
+    }
+    if (aweType >= 800 && aweType <= 803 || aweType == 10500) {
+      return ImVideoBody(
+        itemId: _string(data['itemId']) ?? '',
+        cover: urlOf('cover_url').isEmpty
+            ? urlOf('content_thumb')
+            : urlOf('cover_url'),
+        title: _string(data['content_title']) ?? '',
+      );
+    }
+    if (aweType >= 2701 && aweType <= 2704) {
+      final resource = data['resource_url'];
+      var url = '';
+      if (resource is Map) {
+        for (final key in [
+          'origin_url_list',
+          'large_url_list',
+          'medium_url_list',
+          'url_list',
+        ]) {
+          final list = resource[key];
+          if (list is List && list.isNotEmpty) {
+            url = '${list.first}';
+            break;
+          }
+        }
+      }
+      return ImImageBody(
+        url: url,
+        width: intOf('cover_width'),
+        height: intOf('cover_height'),
+      );
+    }
+    if (aweType == 100140) {
+      final resources = data['locale_resources'];
+      if (resources is List && resources.isNotEmpty) {
+        final first = resources.first;
+        if (first is Map) {
+          final text = _string(first['text']) ?? '';
+          if (text.isNotEmpty) return ImSystemBody(text);
+        }
+      }
+      return const ImSystemBody('[群通知]');
+    }
+    final itemId = _string(data['itemId']) ?? '';
+    if (itemId.isNotEmpty) {
+      return ImVideoBody(
+        itemId: itemId,
+        cover: urlOf('cover_url').isEmpty
+            ? urlOf('content_thumb')
+            : urlOf('cover_url'),
+        title: _string(data['content_title']) ?? '',
+      );
+    }
+    final description =
+        _string(data['description']) ?? _string(data['push_detail']);
+    if (description != null && description.isNotEmpty) {
+      return ImSystemBody(description);
+    }
+    final text = _string(data['text']);
+    if (text != null && text.isNotEmpty) return ImTextBody(text);
+    final tip = _string(data['tips']) ?? _string(data['hint_content']);
+    if (tip != null && tip.isNotEmpty) return ImSystemBody(tip);
+    // 续火花等特殊表情可能使用未知 aweType，但内容里仍带表情图片。
+    final stickerUrl = urlOf('url');
+    if (stickerUrl.isNotEmpty) {
+      return ImStickerBody(
+        url: stickerUrl,
+        width: intOf('width'),
+        height: intOf('height'),
+      );
+    }
+    return ImUnsupportedBody(aweType);
+  }
+
+  String get preview => body.preview;
+
+  ImMessage copyWith({String? senderName}) => ImMessage(
+    serverId: serverId,
+    type: type,
+    sender: sender,
+    createdMs: createdMs,
+    content: content,
+    secSender: secSender,
+    index: index,
+    status: status,
+    clientId: clientId,
+    ext: ext,
+    senderName: senderName ?? this.senderName,
+  );
+}
+
+/// 私信联系人资料。
+///
+/// 官方私信页通过 `im/user/info` 批量读取，其中 `remark_name` 是用户设置的备注。
+class ImUserInfo {
+  const ImUserInfo({
+    required this.uid,
+    required this.secUid,
+    this.nickname = '',
+    this.remarkName = '',
+    this.avatar = '',
+    this.followStatus = 0,
+  });
+
+  final String uid;
+  final String secUid;
+  final String nickname;
+  final String remarkName;
+  final String avatar;
+  final int followStatus;
+
+  bool get isUsable => uid.isNotEmpty || secUid.isNotEmpty;
+
+  /// 有备注时优先显示备注，其次昵称。
+  String get displayName => remarkName.isNotEmpty ? remarkName : nickname;
+
+  static ImUserInfo? tryParse(Object? raw) {
+    final map = _mapOf(raw);
+    final uid = _text(map['uid'] ?? map['user_id']);
+    final secUid = _string(map['sec_uid']) ?? '';
+    if (uid.isEmpty && secUid.isEmpty) return null;
+    return ImUserInfo(
+      uid: uid,
+      secUid: secUid,
+      nickname: _string(map['nickname']) ?? '',
+      remarkName: _string(map['remark_name']) ?? '',
+      avatar: _avatarUrlOf(map),
+      followStatus: _int(map['follow_status']),
+    );
+  }
+}
+
+/// 通知中心的一条消息。
+class DouyinNotice {
+  const DouyinNotice({
+    required this.id,
+    required this.title,
+    required this.content,
+    required this.type,
+    this.avatar = '',
+    this.createdAt,
+    this.userId = '',
+  });
+
+  final String id;
+  final String title;
+  final String content;
+  final int type;
+  final String avatar;
+  final DateTime? createdAt;
+  final String userId;
+
+  /// 解析 `notice_list_v2` 里的一条通知。
+  ///
+  /// 抖音把不同类型的数据放在不同子对象中：
+  /// 41 点赞在 `digg`，31 评论在 `comment`，33 关注在 `follow`，45 @我在 `at`；
+  /// 通用文案只放在 `general_notice`，且互动通知里通常为空，需要按类型拼装。
+  factory DouyinNotice.fromJson(Map<String, dynamic> json) {
+    final general = _mapOf(json['general_notice']);
+    final digg = _mapOf(json['digg']);
+    final comment = _mapOf(json['comment']);
+    final follow = _mapOf(json['follow']);
+    final at = _mapOf(json['at']);
+    final type = _int(json['type']);
+
+    var actor = const <String, dynamic>{};
+    var title = _string(general['title']) ?? '';
+    var content = _string(general['content']) ?? '';
+
+    switch (type) {
+      case 41:
+        final fromUsers = digg['from_user'];
+        if (fromUsers is List && fromUsers.isNotEmpty) {
+          actor = _mapOf(fromUsers.first);
+        }
+        final likedComment = _mapOf(digg['comment']);
+        if (content.isEmpty) {
+          content = _firstText([digg['content'], likedComment['text']]);
+        }
+        if (title.isEmpty) {
+          final merge = _int(digg['merge_count']) > 0
+              ? _int(digg['merge_count'])
+              : (fromUsers is List && fromUsers.isNotEmpty
+                    ? fromUsers.length
+                    : 1);
+          final action = merge > 1 ? '等$merge人赞了你的评论' : '赞了你的评论';
+          final name = _string(actor['nickname']) ?? '';
+          title = name.isEmpty ? action : '$name $action';
+        }
+        break;
+      case 31:
+        final nested = _mapOf(comment['comment']);
+        actor = _mapOf(nested['user']);
+        if (content.isEmpty) {
+          content = _firstText([
+            nested['text'],
+            _mapOf(comment['aweme'])['desc'],
+          ]);
+        }
+        if (title.isEmpty) {
+          title = _actorTitle(
+            actor,
+            comment['reply_comment'] is Map ? '回复了你的评论' : '评论了你的作品',
+          );
+        }
+        break;
+      case 33:
+        actor = _mapOf(follow['from_user']);
+        final followText = _string(follow['content']) ?? '';
+        if (content.isEmpty && followText != '关注了你') content = followText;
+        if (title.isEmpty) title = _actorTitle(actor, '关注了你');
+        break;
+      case 45:
+        actor = _mapOf(at['user_info']);
+        if (content.isEmpty) content = _string(at['content']) ?? '';
+        if (title.isEmpty) title = _actorTitle(actor, '在评论中提到了你');
+        break;
+      default:
+        actor = _mapOf(json['user']);
+        if (content.isEmpty) {
+          content = _firstText([
+            digg['content'],
+            _mapOf(digg['comment'])['text'],
+            _mapOf(comment['comment'])['text'],
+            follow['content'],
+            at['content'],
+          ]);
+        }
+        if (title.isEmpty) title = '抖音通知';
+    }
+
+    final timestamp = _int(json['create_time']);
+    final nid = json['nid_str'];
+    final id = nid is String && nid.isNotEmpty
+        ? nid
+        : _text(json['nid'] ?? json['notice_id'] ?? json['id']);
+    return DouyinNotice(
+      id: id,
+      title: title,
+      content: content,
+      type: type,
+      avatar: _avatarUrlOf(actor),
+      createdAt: timestamp > 0
+          ? DateTime.fromMillisecondsSinceEpoch(timestamp * 1000)
+          : null,
+      userId: _text(actor['uid']),
+    );
+  }
+}
+
+String _actorTitle(Map<String, dynamic> actor, String action) {
+  final name = _string(actor['nickname']) ?? '';
+  return name.isEmpty ? '有人$action' : '$name $action';
+}
+
+String _avatarUrlOf(Map<String, dynamic> user) {
+  for (final key in const [
+    'avatar_thumb',
+    'avatar_168x168',
+    'avatar_larger',
+    'avatar_300x300',
+  ]) {
+    final raw = user[key];
+    if (raw is Map) {
+      final list = raw['url_list'];
+      if (list is List && list.isNotEmpty) return '${list.first}';
+    }
+  }
+  return '';
+}
+
+Map<String, dynamic> _mapOf(Object? value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) {
+    return value.map((key, item) => MapEntry('$key', item));
+  }
+  return const <String, dynamic>{};
+}
+
+String _firstText(Iterable<Object?> values) {
+  for (final value in values) {
+    final text = _string(value);
+    if (text != null && text.isNotEmpty) return text;
+  }
+  return '';
+}
+
+String _text(Object? value) {
+  if (value is String) return value;
+  if (value is num) return '$value';
+  return '';
+}
+
+int _int(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse('${value ?? ''}') ?? 0;
+}
+
+String? _string(Object? value) => value is String ? value : null;
+
+/// 把消息整理为「最新在前」并去重。
+///
+/// 服务端分页没有保证顺序，聊天页使用倒序列表，因此必须先统一排序，
+/// 否则打开会话时底部可能停留在多天前的消息上。
+List<ImMessage> mergeMessagesNewestFirst(Iterable<ImMessage> messages) {
+  final seen = <String>{};
+  final result = <ImMessage>[];
+  for (final message in messages) {
+    final id = message.id;
+    if (id.isNotEmpty && !seen.add(id)) continue;
+    result.add(message);
+  }
+  result.sort((a, b) {
+    final left = a.index;
+    final right = b.index;
+    if (left > BigInt.zero && right > BigInt.zero && left != right) {
+      return right.compareTo(left);
+    }
+    final byTime = b.createdMs.compareTo(a.createdMs);
+    return byTime != 0 ? byTime : right.compareTo(left);
+  });
+  return result;
+}

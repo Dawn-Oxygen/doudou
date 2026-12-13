@@ -1,0 +1,1118 @@
+import 'dart:convert';
+
+import 'package:doudou/services/douyin_signature.dart';
+import 'package:doudou/services/douyin_web_api.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+Map<String, dynamic> _aweme() => {
+  'aweme_id': '7372484719360687401',
+  'desc': '真实作品',
+  'create_time': 1714000000,
+  'author': {
+    'sec_uid': 'author-sec-uid',
+    'nickname': '创作者',
+    'avatar_thumb': {
+      'url_list': ['https://example.com/avatar.jpg'],
+    },
+  },
+  'video': {
+    'play_addr': {
+      'url_list': ['https://example.com/video.mp4'],
+    },
+    'cover': {
+      'url_list': ['https://example.com/cover.jpg'],
+    },
+    'duration': 12000,
+  },
+  'statistics': {'digg_count': 10, 'comment_count': 2},
+};
+
+http.Response _json(Object body) => http.Response.bytes(
+  utf8.encode(jsonEncode(body)),
+  200,
+  headers: {'content-type': 'application/json; charset=utf-8'},
+);
+
+DouyinWebApi _api(http.Client client) => DouyinWebApi(
+  client: client,
+  signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+);
+
+void main() {
+  test('建立匿名会话并为推荐流请求签名', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/tab/feed/') {
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'has_more': 0,
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/comment/list/') {
+        return _json({
+          'status_code': 0,
+          'comments': [
+            {
+              'cid': 'comment-1',
+              'text': '评论',
+              'digg_count': 3,
+              'reply_comment_total': 1,
+              'user': {'sec_uid': 'u1', 'nickname': '访客'},
+              'create_time': 1714000000,
+            },
+          ],
+          'has_more': 0,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final page = await api.fetchFeed();
+    expect(page.items, hasLength(1));
+    expect(page.items.single.author.nickname, '创作者');
+    expect(page.items.single.videoUrl, 'https://example.com/video.mp4');
+
+    final feed = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/tab/feed/',
+    );
+    expect(feed.headers['x-tt-argus'], '1');
+    expect(feed.headers['cookie'], contains('ttwid=test-ttwid'));
+    expect(feed.headers['cookie'], contains('msToken='));
+    expect(feed.url.queryParameters['webid'], 'webid-123');
+    expect(feed.url.queryParameters['device_platform'], 'webapp');
+    expect(feed.url.queryParameters['a_bogus']?.length, 164);
+
+    expect(
+      captured.where((request) => request.url.host == 'ttwid.bytedance.com'),
+      hasLength(1),
+    );
+
+    final comments = await api.fetchComments(page.items.single);
+    expect(comments.items.single.text, '评论');
+    expect(comments.items.single.replyCount, 1);
+  });
+
+  test('解析短链接并请求作品详情', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {'set-cookie': 'ttwid=test-ttwid'},
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.host == 'v.douyin.com') {
+        return http.Response(
+          '',
+          302,
+          headers: {
+            'location': 'https://www.douyin.com/video/7372484719360687401?previous_page=app_code_link',
+          },
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/aweme/detail/') {
+        return _json({'status_code': 0, 'aweme_detail': _aweme()});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final post = await api.fetchPost(
+      '长按复制此条消息，打开抖音搜索 https://v.douyin.com/abcDEF/ 查看作品',
+    );
+    expect(post.id, '7372484719360687401');
+
+    final detail = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/aweme/detail/',
+    );
+    expect(detail.url.queryParameters['aweme_id'], '7372484719360687401');
+    expect(detail.url.queryParameters['a_bogus']?.length, 164);
+  });
+
+  test('私密或已删除作品返回明确错误', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {'set-cookie': 'ttwid=test-ttwid'},
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/aweme/detail/') {
+        return _json({'status_code': 0, 'aweme_detail': null});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    expect(
+      () => api.fetchPost('https://www.douyin.com/video/7372484719360687401'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'CONTENT_PRIVATE',
+        ),
+      ),
+    );
+  });
+
+  test('热榜接口无需签名即可解析', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.path == '/aweme/v1/web/hot/search/list/') {
+        return _json({
+          'status_code': 0,
+          'data': {
+            'active_time': '2026-11-21 18:32:08',
+            'trending_desc': '实时上升热点',
+            'word_list': [
+              {
+                'word': '测试 热点',
+                'hot_value': 123456,
+                'position': 1,
+                'video_count': 6,
+                'discuss_video_count': 2,
+                'label_url': 'https://example.com/label.png',
+                'word_cover': {
+                  'url_list': ['https://example.com/hot.jpg'],
+                },
+              },
+            ],
+            'trending_list': [
+              {
+                'word': '上升 热点',
+                'video_count': 2,
+                'word_cover': {
+                  'url_list': ['https://example.com/rising.jpg'],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final board = await api.fetchTrending();
+    final trending = board.hotWords;
+    expect(trending, hasLength(1));
+    expect(board.risingWords, hasLength(1));
+    expect(board.risingWords.single['word'], '上升 热点');
+    expect(board.risingWords.single['video_count'], 2);
+    expect(board.risingWords.single['cover'], 'https://example.com/rising.jpg');
+    expect(trending.single['rank'], 1);
+    expect(trending.single['hot_value'], 123456);
+    expect(trending.single['video_count'], 6);
+    expect(trending.single['label_url'], 'https://example.com/label.png');
+    expect(trending.single['active_time'], '2026-11-21 18:32:08');
+    expect(trending.single['trending_desc'], '实时上升热点');
+    expect(trending.single['cover'], 'https://example.com/hot.jpg');
+    expect(
+      trending.single['web_url'],
+      'https://www.douyin.com/search/%E6%B5%8B%E8%AF%95%20%E7%83%AD%E7%82%B9',
+    );
+    expect(captured, hasLength(1));
+    expect(captured.single.url.queryParameters.containsKey('a_bogus'), isFalse);
+  });
+
+  test('Web 代理模式下转发媒体地址', () {
+    final api = DouyinWebApi(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    addTearDown(api.close);
+
+    const play = 'https://www.douyin.com/aweme/v1/play/?video_id=v1';
+    api.configure(baseUrl: 'http://127.0.0.1:8097');
+    expect(
+      api.playbackUrl(play, viaProxy: true),
+      'http://127.0.0.1:8097/media?url=${Uri.encodeComponent(play)}',
+    );
+    expect(api.playbackUrl(play, viaProxy: false), play);
+
+    api.configure(baseUrl: '');
+    expect(api.playbackUrl(play, viaProxy: true), play);
+  });
+
+  test('Cookie 登录复用用户会话且不注册匿名 ttwid', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/tab/feed/') {
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/comment/list/') {
+        return _json({
+          'status_code': 0,
+          'comments': [
+            {
+              'cid': 'c1',
+              'text': '登录后的评论',
+              'user': {'sec_uid': 'u1', 'nickname': '用户'},
+            },
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+    expect(api.hasUserCookie, isTrue);
+
+    final page = await api.fetchFeed();
+    final comments = await api.fetchComments(page.items.single);
+    expect(comments.items.single.text, '登录后的评论');
+
+    expect(
+      captured.where((request) => request.url.host == 'ttwid.bytedance.com'),
+      isEmpty,
+    );
+    final feed = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/tab/feed/',
+    );
+    expect(feed.headers['cookie'], contains('ttwid=user-ttwid'));
+    expect(feed.headers['cookie'], contains('sessionid=user-session'));
+    expect(feed.headers['x-douyin-cookie'], contains('sessionid=user-session'));
+    expect(feed.url.queryParameters['msToken'], 'user-ms');
+  });
+
+  test('匿名读取受保护接口时提示登录', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {'set-cookie': 'ttwid=test-ttwid'},
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/comment/list/') {
+        return http.Response('', 200);
+      }
+      if (request.url.path == '/aweme/v1/web/tab/feed/') {
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    final page = await api.fetchFeed();
+
+    expect(
+      () => api.fetchComments(page.items.single),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'LOGIN_REQUIRED',
+        ),
+      ),
+    );
+  });
+
+  test('解析关注流、关注/粉丝列表、喜欢列表与账号资料', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return switch (request.url.path) {
+        '/aweme/v1/web/follow/feed/' => _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'max_cursor': '123',
+          'has_more': 1,
+        }),
+        '/aweme/v1/web/user/following/list/' => _json({
+          'status_code': 0,
+          'followings': [
+            {
+              'user': {'sec_uid': 'following-1', 'nickname': '关注的人'},
+            },
+          ],
+          'max_time': '999',
+          'has_more': 1,
+        }),
+        '/aweme/v1/web/user/follower/list/' => _json({
+          'status_code': 0,
+          'followers': [
+            {'sec_uid': 'follower-1', 'nickname': '粉丝'},
+          ],
+          'max_time': '888',
+          'has_more': 0,
+        }),
+        '/aweme/v1/web/aweme/favorite/' => _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'max_cursor': 0,
+          'has_more': 0,
+        }),
+        '/aweme/v1/web/user/profile/self/' => _json({
+          'status_code': 0,
+          'user': {'sec_uid': 'self-1', 'nickname': '我'},
+        }),
+        _ => http.Response('{}', 404),
+      };
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+
+    final following = await api.fetchFollowingFeed();
+    expect(following.items.single.author.nickname, '创作者');
+    expect(following.cursor, '123');
+    expect(following.hasMore, isTrue);
+    final followRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/follow/feed/',
+    );
+    expect(followRequest.url.queryParameters['max_cursor'], '0');
+
+    final relations = await api.fetchUserRelations('author-sec-uid');
+    expect(relations.items.single.id, 'following-1');
+    expect(relations.cursor, '999');
+    expect(relations.hasMore, isTrue);
+
+    final fans = await api.fetchUserRelations(
+      'author-sec-uid',
+      followers: true,
+    );
+    expect(fans.items.single.nickname, '粉丝');
+    final fanRequests = captured
+        .where(
+          (request) => request.url.path == '/aweme/v1/web/user/follower/list/',
+        )
+        .toList();
+    expect(fanRequests.single.url.queryParameters['source_type'], '2');
+
+    await api.fetchUserRelations(
+      'author-sec-uid',
+      followers: true,
+      cursor: '888',
+    );
+    expect(captured.last.url.queryParameters['source_type'], '1');
+
+    final liked = await api.fetchUserLiked('self-1');
+    expect(liked.items, hasLength(1));
+    expect(liked.hasMore, isFalse);
+
+    final self = await api.fetchSelfProfile();
+    expect(self.id, 'self-1');
+    expect(self.nickname, '我');
+  });
+
+  test('喜欢列表遇到空响应会退避重试，并带 verifyFp 去 webid', () async {
+    final captured = <http.Request>[];
+    var favoriteCalls = 0;
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/aweme/favorite/') {
+        favoriteCalls += 1;
+        // 首次模拟抖音对该接口的风控空响应。
+        if (favoriteCalls == 1) return http.Response('', 200);
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'max_cursor': '9',
+          'has_more': 0,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user; ttwid=tt; s_v_web_id=verify-fp');
+
+    final page = await api.fetchUserLiked('self-1');
+    expect(page.items, hasLength(1));
+    expect(favoriteCalls, 2);
+    final favorite = captured.last;
+    expect(favorite.url.path, '/aweme/v1/web/aweme/favorite/');
+    expect(favorite.url.queryParameters['verifyFp'], 'verify-fp');
+    expect(favorite.url.queryParameters['fp'], 'verify-fp');
+    expect(favorite.url.queryParameters['min_cursor'], '0');
+    expect(favorite.url.queryParameters.containsKey('webid'), isFalse);
+  });
+
+  test('解析云端收藏、收藏夹与观看历史', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return switch (request.url.path) {
+        '/aweme/v1/web/aweme/listcollection/' => _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'cursor': '10',
+          'has_more': 1,
+        }),
+        '/aweme/v1/web/collects/list/' => _json({
+          'status_code': 0,
+          'collects': [
+            {
+              'collects_id': 'folder-1',
+              'collects_name': '灵感',
+              'aweme_count': 3,
+              'cover': {
+                'url_list': ['https://example.com/folder.jpg'],
+              },
+            },
+          ],
+          'cursor': '20',
+          'has_more': 0,
+        }),
+        '/aweme/v1/web/collects/video/list/' => _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'cursor': '0',
+          'has_more': 0,
+        }),
+        '/aweme/v1/web/history/read/' => _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'max_cursor': '30',
+          'has_more': 1,
+        }),
+        _ => http.Response('{}', 404),
+      };
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+
+    final collected = await api.fetchCollectedPosts();
+    expect(collected.items.single.id, '7372484719360687401');
+    expect(collected.cursor, '10');
+    expect(collected.hasMore, isTrue);
+    final collectRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/aweme/listcollection/',
+    );
+    expect(collectRequest.method, 'POST');
+    expect(
+      collectRequest.url.queryParameters['publish_video_strategy_type'],
+      '2',
+    );
+    expect(collectRequest.body, contains('cursor=0'));
+    expect(collectRequest.body, contains('count=18'));
+
+    final folders = await api.fetchCollectionFolders();
+    final folder = folders.items.single;
+    expect(folder.id, 'folder-1');
+    expect(folder.name, '灵感');
+    expect(folder.count, 3);
+    expect(folder.coverUrl, 'https://example.com/folder.jpg');
+    expect(folders.cursor, '20');
+    expect(folders.hasMore, isFalse);
+
+    final videos = await api.fetchCollectionVideos('folder-1');
+    expect(videos.items.single.author.nickname, '创作者');
+    final videoRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/collects/video/list/',
+    );
+    expect(videoRequest.url.queryParameters['collects_id'], 'folder-1');
+
+    final history = await api.fetchWatchHistory();
+    expect(history.items.single.id, '7372484719360687401');
+    expect(history.cursor, '30');
+    expect(history.hasMore, isTrue);
+  });
+
+  test('搜索作品解析 data_list、游标与分页', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/general/search/single/') {
+        return _json({
+          'status_code': 0,
+          'data': [
+            {'type': 1, 'aweme_info': _aweme()},
+            {'type': 4},
+          ],
+          'cursor': 20,
+          'has_more': 1,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    final page = await api.searchVideos('猫咪');
+    final request = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/general/search/single/',
+    );
+    expect(request.url.queryParameters['keyword'], '猫咪');
+    expect(request.url.queryParameters['offset'], '0');
+    expect(request.url.queryParameters['search_channel'], 'aweme_video_web');
+    expect(request.url.queryParameters['search_source'], 'tab_search');
+    expect(request.url.queryParameters['sort_type'], '0');
+    expect(request.url.queryParameters['publish_time'], '0');
+    expect(request.url.queryParameters['is_filter_search'], '0');
+    expect(page.items.single.id, '7372484719360687401');
+    expect(page.cursor, '20');
+    expect(page.hasMore, isTrue);
+
+    await api.searchVideos('猫咪', sortType: 2, publishTime: 7);
+    final filtered = captured.lastWhere(
+      (request) => request.url.path == '/aweme/v1/web/general/search/single/',
+    );
+    expect(filtered.url.queryParameters['sort_type'], '2');
+    expect(filtered.url.queryParameters['publish_time'], '7');
+    expect(filtered.url.queryParameters['is_filter_search'], '1');
+  });
+
+  test('搜索遇到 2483 时提示登录 Cookie', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return _json({'status_code': 2483});
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('Cookie'),
+        ),
+      ),
+    );
+  });
+
+  test('搜索主接口为空时回退到 search/item', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/general/search/single/') {
+        return _json({'status_code': 0, 'data': []});
+      }
+      if (request.url.path == '/aweme/v1/web/search/item/') {
+        return _json({
+          'status_code': 0,
+          'data': [
+            {'type': 1, 'aweme_info': _aweme()},
+          ],
+          'has_more': 0,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    final page = await api.searchVideos('猫咪');
+    expect(page.items.single.id, '7372484719360687401');
+  });
+
+  test('verify_check 会抛错并进入冷却', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      requests += 1;
+      return _json({
+        'status_code': 0,
+        'data': [],
+        'search_nil_info': {'search_nil_type': 'verify_check'},
+      });
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'VERIFY_CHECK',
+        ),
+      ),
+    );
+    final attempts = requests;
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'SEARCH_COOLDOWN',
+        ),
+      ),
+    );
+    expect(requests, attempts);
+  });
+
+  test('匿名读取话题资料并解析热度', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/challenge/detail/') {
+        return _json({
+          'status_code': 0,
+          'ch_info': {
+            'cid': '1583473777833997',
+            'cha_name': '茶啊二中',
+            'desc': '青春校园话题',
+            'view_count': 8289256244,
+            'user_count': 198677,
+            'hashtag_profile': 'https://example.com/topic.jpg',
+          },
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final topic = await api.fetchTopic('1583473777833997');
+    final request = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/challenge/detail/',
+    );
+    expect(request.url.queryParameters['ch_id'], '1583473777833997');
+    expect(topic.name, '茶啊二中');
+    expect(topic.description, '青春校园话题');
+    expect(topic.viewCount, 8289256244);
+    expect(topic.userCount, 198677);
+    expect(topic.coverUrl, 'https://example.com/topic.jpg');
+    expect(topic.webUrl, 'https://www.douyin.com/hashtag/1583473777833997');
+    expect(api.hasUserCookie, isFalse);
+  });
+
+  test('话题作品列表匿名时提示登录且不发请求', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    await expectLater(
+      api.fetchTopicVideos('1583473777833997'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('Cookie'),
+        ),
+      ),
+    );
+    expect(
+      captured.where(
+        (request) => request.url.path == '/aweme/v1/web/challenge/aweme/',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('登录后按游标读取话题作品', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/challenge/aweme/') {
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'cursor': 18,
+          'has_more': 1,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    final page = await api.fetchTopicVideos('1583473777833997');
+    final request = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/challenge/aweme/',
+    );
+    expect(request.url.queryParameters['ch_id'], '1583473777833997');
+    expect(request.url.queryParameters['sort_type'], '0');
+    expect(page.items.single.id, '7372484719360687401');
+    expect(page.cursor, '18');
+    expect(page.hasMore, isTrue);
+  });
+
+  test('匿名读取热榜词条相关视频并支持游标', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/hot/search/video/list/') {
+        return _json({
+          'status_code': 0,
+          'aweme_list': [_aweme()],
+          'cursor': 12,
+          'has_more': 1,
+          'total': 20,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final page = await api.fetchHotVideos('测试热点');
+    final request = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/hot/search/video/list/',
+    );
+    expect(request.url.queryParameters['hotword'], '测试热点');
+    expect(request.url.queryParameters['offset'], '0');
+    expect(request.url.queryParameters['count'], '12');
+    expect(page.items.single.id, '7372484719360687401');
+    expect(page.cursor, '12');
+    expect(page.hasMore, isTrue);
+    expect(api.hasUserCookie, isFalse);
+  });
+
+  test('拒绝空 Cookie', () {
+    final api = DouyinWebApi(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    addTearDown(api.close);
+    expect(
+      () => api.setUserCookie('not-a-cookie'),
+      throwsA(isA<DouyinApiException>()),
+    );
+  });
+
+  test('拒绝非法接口地址', () {
+    final api = DouyinWebApi(
+      client: MockClient((_) async => http.Response('', 200)),
+    );
+    addTearDown(api.close);
+    expect(
+      () => api.configure(baseUrl: 'ftp://example.com'),
+      throwsA(isA<DouyinApiException>()),
+    );
+  });
+
+  test('通知使用全部通知分组并解析互动内容', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/notice/') {
+        return _json({
+          'status_code': 0,
+          'notice_list_v2': [
+            {
+              'nid': 7678882579545834530,
+              'nid_str': '7678882579545834530',
+              'type': 41,
+              'create_time': 1787879175,
+              'user_id': 851452410996249,
+              'general_notice': {
+                'title': '',
+                'content': '',
+                'schema_text': '查看详情',
+              },
+              'digg': {
+                'merge_count': 4,
+                'content': '',
+                'from_user': [
+                  {
+                    'uid': '3353958604610730',
+                    'nickname': '态度一定要合适',
+                    'avatar_thumb': {
+                      'url_list': ['https://example.com/like.jpg'],
+                    },
+                  },
+                ],
+                'comment': {'text': '荒野乱斗的保密协议堪比一张厕纸'},
+              },
+            },
+            {
+              'nid_str': '7674970498916926490',
+              'type': 31,
+              'create_time': 1786968322,
+              'comment': {
+                'content': '',
+                'reply_comment': {'text': '回复内容'},
+                'comment': {
+                  'text': '其实点赞了也不会学习',
+                  'user': {
+                    'uid': '2377593827105991',
+                    'nickname': '闭',
+                    'avatar_thumb': {
+                      'url_list': ['https://example.com/comment.jpg'],
+                    },
+                  },
+                },
+                'aweme': {'desc': '作品描述'},
+              },
+            },
+            {
+              'nid_str': '7674970498916926491',
+              'type': 33,
+              'create_time': 1786968323,
+              'follow': {
+                'from_user': {
+                  'uid': '115900771205168',
+                  'nickname': '新粉丝',
+                  'avatar_thumb': {
+                    'url_list': ['https://example.com/follow.jpg'],
+                  },
+                },
+                'content': '关注了你',
+              },
+            },
+            {
+              'nid_str': '7674970498916926492',
+              'type': 45,
+              'create_time': 1786968324,
+              'at': {
+                'user_info': {
+                  'uid': '1392451499079756',
+                  'nickname': '乐柚',
+                  'avatar_thumb': {
+                    'url_list': ['https://example.com/at.jpg'],
+                  },
+                },
+                'content': '@白糖突然想到 试试去吧',
+              },
+              'general_notice': {'content': '@白糖突然想到 试试去吧'},
+            },
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+
+    final notices = await api.fetchNotices();
+    expect(notices, hasLength(4));
+
+    expect(notices[0].id, '7678882579545834530');
+    expect(notices[0].title, '态度一定要合适 等4人赞了你的评论');
+    expect(notices[0].content, '荒野乱斗的保密协议堪比一张厕纸');
+    expect(notices[0].avatar, 'https://example.com/like.jpg');
+    expect(notices[0].userId, '3353958604610730');
+    expect(notices[0].createdAt?.millisecondsSinceEpoch, 1787879175000);
+
+    expect(notices[1].title, '闭 回复了你的评论');
+    expect(notices[1].content, '其实点赞了也不会学习');
+    expect(notices[1].avatar, 'https://example.com/comment.jpg');
+
+    expect(notices[2].title, '新粉丝 关注了你');
+    expect(notices[2].content, isEmpty);
+    expect(notices[2].avatar, 'https://example.com/follow.jpg');
+
+    expect(notices[3].title, '乐柚 在评论中提到了你');
+    expect(notices[3].content, '@白糖突然想到 试试去吧');
+    expect(notices[3].avatar, 'https://example.com/at.jpg');
+
+    final noticeRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/notice/',
+    );
+    expect(noticeRequest.url.queryParameters['notice_group'], '700');
+  });
+
+  test('批量读取私信联系人备注', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/im/user/info/') {
+        return _json({
+          'status_code': 0,
+          'data': [
+            {
+              'uid': 106887083436,
+              'sec_uid': 'sec-1',
+              'nickname': '圣无灵',
+              'remark_name': '陈俊光',
+              'avatar_thumb': {
+                'url_list': ['https://example.com/remark.jpg'],
+              },
+              'follow_status': 2,
+            },
+            {'uid': '2', 'sec_uid': 'sec-2', 'nickname': '没有备注'},
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+
+    final users = await api.fetchImUserInfos(['sec-1', 'sec-2', 'sec-1', '']);
+    expect(users, hasLength(2));
+    expect(users.first.uid, '106887083436');
+    expect(users.first.nickname, '圣无灵');
+    expect(users.first.remarkName, '陈俊光');
+    expect(users.first.displayName, '陈俊光');
+    expect(users.first.avatar, 'https://example.com/remark.jpg');
+    expect(users[1].remarkName, isEmpty);
+    expect(users[1].displayName, '没有备注');
+
+    final request = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/im/user/info/',
+    );
+    expect(request.method, 'POST');
+    final form = Uri.splitQueryString(request.body);
+    expect(jsonDecode(form['sec_user_ids']!), ['sec-1', 'sec-2']);
+  });
+}

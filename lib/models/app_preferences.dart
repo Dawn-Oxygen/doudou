@@ -1,0 +1,200 @@
+import 'package:flutter/material.dart';
+
+enum AppColor {
+  green('标志绿', Color(0xFF2DB35A)),
+  rose('品牌红', Color(0xFFFE2C55)),
+  teal('青绿', Color(0xFF00897B)),
+  blue('海蓝', Color(0xFF1565C0)),
+  violet('紫罗兰', Color(0xFF7E57C2)),
+  orange('暖橙', Color(0xFFEF6C00));
+
+  const AppColor(this.label, this.seed);
+
+  final String label;
+  final Color seed;
+}
+
+enum GridDensity {
+  comfortable('宽松', 280),
+  standard('标准', 220),
+  compact('紧凑', 170);
+
+  const GridDensity(this.label, this.cardWidth);
+
+  final String label;
+  final double cardWidth;
+}
+
+enum StartupPage {
+  home('首页', 0),
+  profile('我的', 2);
+
+  const StartupPage(this.label, this.navigationIndex);
+
+  final String label;
+  final int navigationIndex;
+}
+
+enum VideoFit {
+  contain('完整显示', BoxFit.contain),
+  cover('裁剪填充', BoxFit.cover);
+
+  const VideoFit(this.label, this.fit);
+
+  final String label;
+  final BoxFit fit;
+}
+
+@immutable
+class AppPreferences {
+  const AppPreferences({
+    this.color = AppColor.blue,
+    this.textScale = 1,
+    this.gridDensity = GridDensity.standard,
+    this.showPostDetails = true,
+    this.recordWatchHistory = true,
+    this.recordSearchHistory = true,
+    this.startupPage = StartupPage.home,
+    this.autoPlay = true,
+    this.loopPlayback = true,
+    this.playbackSpeed = 1,
+    this.videoFit = VideoFit.cover,
+    this.resumePlayback = true,
+    this.immersiveMode = false,
+    this.autoPlayNext = false,
+    this.dynamicColor = false,
+  });
+
+  static const textScales = [0.9, 1.0, 1.15, 1.3];
+  static const playbackSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+  final AppColor color;
+  final double textScale;
+  final GridDensity gridDensity;
+  final bool showPostDetails;
+  final bool recordWatchHistory;
+  final bool recordSearchHistory;
+  final StartupPage startupPage;
+  final bool autoPlay;
+  final bool loopPlayback;
+  final double playbackSpeed;
+  final VideoFit videoFit;
+
+  /// 重新打开作品时是否从上次观看位置继续播放。
+  final bool resumePlayback;
+
+  /// 首页沉浸模式：只保留视频标题，隐藏顶栏、操作按钮和全局导航。
+  final bool immersiveMode;
+
+  /// 播放结束后自动进入下一条作品。
+  final bool autoPlayNext;
+
+  /// 动态取色：根据当前播放视频的封面生成主题色。
+  final bool dynamicColor;
+
+  AppPreferences copyWith({
+    AppColor? color,
+    double? textScale,
+    GridDensity? gridDensity,
+    bool? showPostDetails,
+    bool? recordWatchHistory,
+    bool? recordSearchHistory,
+    StartupPage? startupPage,
+    bool? autoPlay,
+    bool? loopPlayback,
+    double? playbackSpeed,
+    VideoFit? videoFit,
+    bool? resumePlayback,
+    bool? immersiveMode,
+    bool? autoPlayNext,
+    bool? dynamicColor,
+  }) => AppPreferences(
+    color: color ?? this.color,
+    textScale: textScale ?? this.textScale,
+    gridDensity: gridDensity ?? this.gridDensity,
+    showPostDetails: showPostDetails ?? this.showPostDetails,
+    recordWatchHistory: recordWatchHistory ?? this.recordWatchHistory,
+    recordSearchHistory: recordSearchHistory ?? this.recordSearchHistory,
+    startupPage: startupPage ?? this.startupPage,
+    autoPlay: autoPlay ?? this.autoPlay,
+    loopPlayback: loopPlayback ?? this.loopPlayback,
+    playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+    videoFit: videoFit ?? this.videoFit,
+    resumePlayback: resumePlayback ?? this.resumePlayback,
+    immersiveMode: immersiveMode ?? this.immersiveMode,
+    autoPlayNext: autoPlayNext ?? this.autoPlayNext,
+    dynamicColor: dynamicColor ?? this.dynamicColor,
+  );
+
+  factory AppPreferences.fromJson(Map<String, dynamic> json) {
+    final scale = json['text_scale'];
+    final speed = json['playback_speed'];
+    return AppPreferences(
+      color: AppColor.values.firstWhere(
+        (value) => value.name == json['color'],
+        orElse: () => AppColor.blue,
+      ),
+      textScale: scale is num && textScales.contains(scale.toDouble())
+          ? scale.toDouble()
+          : 1,
+      gridDensity: GridDensity.values.firstWhere(
+        (value) => value.name == json['grid_density'],
+        orElse: () => GridDensity.standard,
+      ),
+      showPostDetails: json['show_post_details'] is bool
+          ? json['show_post_details'] as bool
+          : true,
+      recordWatchHistory: json['record_watch_history'] is bool
+          ? json['record_watch_history'] as bool
+          : true,
+      recordSearchHistory: json['record_search_history'] is bool
+          ? json['record_search_history'] as bool
+          : true,
+      startupPage: StartupPage.values.firstWhere(
+        (value) => value.name == json['startup_page'],
+        orElse: () => StartupPage.home,
+      ),
+      autoPlay: json['auto_play'] is bool ? json['auto_play'] as bool : true,
+      loopPlayback: json['loop_playback'] is bool
+          ? json['loop_playback'] as bool
+          : true,
+      playbackSpeed: speed is num && playbackSpeeds.contains(speed.toDouble())
+          ? speed.toDouble()
+          : 1,
+      videoFit: VideoFit.values.firstWhere(
+        (value) => value.name == json['video_fit'],
+        orElse: () => VideoFit.cover,
+      ),
+      resumePlayback: json['resume_playback'] is bool
+          ? json['resume_playback'] as bool
+          : true,
+      immersiveMode: json['immersive_mode'] is bool
+          ? json['immersive_mode'] as bool
+          : false,
+      autoPlayNext: json['auto_play_next'] is bool
+          ? json['auto_play_next'] as bool
+          : false,
+      dynamicColor: json['dynamic_color'] is bool
+          ? json['dynamic_color'] as bool
+          : false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'color': color.name,
+    'text_scale': textScale,
+    'grid_density': gridDensity.name,
+    'show_post_details': showPostDetails,
+    'record_watch_history': recordWatchHistory,
+    'record_search_history': recordSearchHistory,
+    'startup_page': startupPage.name,
+    'auto_play': autoPlay,
+    'loop_playback': loopPlayback,
+    'playback_speed': playbackSpeed,
+    'video_fit': videoFit.name,
+    'resume_playback': resumePlayback,
+    'immersive_mode': immersiveMode,
+    'auto_play_next': autoPlayNext,
+    'dynamic_color': dynamicColor,
+  };
+}

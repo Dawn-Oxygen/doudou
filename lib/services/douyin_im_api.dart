@@ -1,0 +1,546 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:http/http.dart' as http;
+
+import '../models/im_models.dart';
+import 'douyin_web_api.dart';
+
+/// 抖音网页私信接口异常。
+class DouyinImException implements Exception {
+  const DouyinImException(this.code, this.message);
+
+  final String code;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 一组无 schema 的 protobuf 字段。
+class _PbFields {
+  _PbFields(this._values);
+
+  final Map<int, List<Object>> _values;
+
+  int? intOf(int field) {
+    final value = _values[field]?.first;
+    if (value is BigInt) return value.toInt();
+    return value is int ? value : null;
+  }
+
+  BigInt? bigOf(int field) {
+    final value = _values[field]?.first;
+    if (value is BigInt) return value;
+    return value is int ? BigInt.from(value) : null;
+  }
+
+  Uint8List? bytesOf(int field) {
+    final value = _values[field]?.first;
+    return value is Uint8List ? value : null;
+  }
+
+  String? stringOf(int field) {
+    final value = bytesOf(field);
+    if (value == null) return null;
+    try {
+      return utf8.decode(value);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  List<Object> valuesOf(int field) => _values[field] ?? const [];
+
+  _PbFields? subOf(int field) {
+    final bytes = bytesOf(field);
+    return bytes == null ? null : _decodeFields(bytes);
+  }
+}
+
+class _PbWriter {
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  void varint(BigInt value) {
+    var current = value;
+    if (current < BigInt.zero) current = -current;
+    do {
+      var byte = (current & BigInt.from(0x7F)).toInt();
+      current >>= 7;
+      if (current != BigInt.zero) byte |= 0x80;
+      _builder.addByte(byte);
+    } while (current != BigInt.zero);
+  }
+
+  void fieldBigInt(int field, BigInt value) {
+    varint(BigInt.from(field) << 3);
+    varint(value);
+  }
+
+  void fieldInt(int field, int value) => fieldBigInt(field, BigInt.from(value));
+
+  void fieldBytes(int field, List<int> data) {
+    varint(BigInt.from((field << 3) | 2));
+    varint(BigInt.from(data.length));
+    _builder.add(data);
+  }
+
+  void fieldString(int field, String value) =>
+      fieldBytes(field, utf8.encode(value));
+
+  void fieldMessage(int field, _PbWriter writer) =>
+      fieldBytes(field, writer.takeBytes());
+
+  Uint8List takeBytes() => _builder.takeBytes();
+}
+
+class _PbReader {
+  _PbReader(this.data);
+
+  final Uint8List data;
+  int offset = 0;
+
+  BigInt readVarintBig() {
+    var result = BigInt.zero;
+    var shift = 0;
+    while (offset < data.length) {
+      final byte = data[offset++];
+      result |= BigInt.from(byte & 0x7F) << shift;
+      if (byte & 0x80 == 0) return result;
+      shift += 7;
+      if (shift > 63) break;
+    }
+    throw const FormatException('varint overflow');
+  }
+
+  int readVarint() => readVarintBig().toInt();
+}
+
+_PbFields? _decodeFields(Uint8List data) {
+  final reader = _PbReader(data);
+  final values = <int, List<Object>>{};
+  while (reader.offset < data.length) {
+    final int key;
+    try {
+      key = reader.readVarint();
+    } on FormatException {
+      break;
+    }
+    final field = key >> 3;
+    final wire = key & 7;
+    if (field <= 0) break;
+    try {
+      switch (wire) {
+        case 0:
+          values.putIfAbsent(field, () => []).add(reader.readVarintBig());
+        case 1:
+          if (reader.offset + 8 > data.length) return _PbFields(values);
+          values
+              .putIfAbsent(field, () => [])
+              .add(data.sublist(reader.offset, reader.offset + 8));
+          reader.offset += 8;
+        case 2:
+          final length = reader.readVarint();
+          if (reader.offset + length > data.length) {
+            return _PbFields(values);
+          }
+          values
+              .putIfAbsent(field, () => [])
+              .add(data.sublist(reader.offset, reader.offset + length));
+          reader.offset += length;
+        case 5:
+          if (reader.offset + 4 > data.length) return _PbFields(values);
+          values
+              .putIfAbsent(field, () => [])
+              .add(data.sublist(reader.offset, reader.offset + 4));
+          reader.offset += 4;
+        default:
+          return _PbFields(values);
+      }
+    } on FormatException {
+      break;
+    }
+  }
+  return _PbFields(values);
+}
+
+/// 抖音网页私信客户端。
+///
+/// 协议只用 Cookie 鉴权，不需要 a_bogus 签名；信封与命令号参考
+/// xianyulolo8/douyin-spark（MIT）与 81199000/DouDuo 的实测实现。
+class DouyinImApi {
+  DouyinImApi(this._web, {http.Client? client})
+    : _client = client ?? http.Client();
+
+  final DouyinWebApi _web;
+  final http.Client _client;
+  int _seq = 10000 + Random().nextInt(50000);
+  BigInt selfUid = BigInt.zero;
+
+  static const _sendCmd = 100;
+  static const _messagesCmd = 301;
+  static const _infoCmd = 610;
+  static const _initCmd = 2043;
+
+  String get _origin => _web.imOrigin;
+
+  bool get _ready => _web.hasUserCookie;
+
+  BigInt get myUid => selfUid;
+
+  void _ensureLogin() {
+    if (!_ready) {
+      throw const DouyinImException('NO_LOGIN', '私信需要先登录抖音 Cookie');
+    }
+  }
+
+  /// 拉取会话列表。`maxPages` 用于限制首屏耗时。
+  Future<List<ImConversation>> loadConversations({int maxPages = 8}) async {
+    _ensureLogin();
+    final result = <ImConversation>[];
+    final seen = <String>{};
+    var cursor = BigInt.zero;
+    for (var page = 0; page < maxPages; page++) {
+      final writer = _PbWriter();
+      if (cursor > BigInt.zero) writer.fieldBigInt(1, cursor);
+      writer.fieldInt(2, page);
+      writer.fieldInt(3, 50);
+      writer.fieldInt(4, 5);
+      final body = await _call(_initCmd, writer.takeBytes());
+      for (final item in body.valuesOf(1)) {
+        if (item is! Uint8List) continue;
+        final entry = _decodeFields(item);
+        final headBytes = entry?.bytesOf(1);
+        if (headBytes == null) continue;
+        var conversation = _parseConversation(headBytes);
+        if (conversation == null || !seen.add(conversation.id)) continue;
+        final messages = <ImMessage>[];
+        for (final raw in entry!.valuesOf(2)) {
+          if (raw is! Uint8List) continue;
+          final message = _parseMessage(raw);
+          if (message != null) messages.add(message);
+        }
+        final visible = messages.where((m) => m.visibleTo(selfUid)).toList();
+        if (visible.isNotEmpty) {
+          visible.sort((a, b) => a.createdMs.compareTo(b.createdMs));
+          conversation = conversation.copyWith(lastMessage: visible.last);
+        }
+        if (conversation.type == 1) {
+          conversation = conversation.withResolvedPeer(selfUid);
+        }
+        result.add(conversation);
+      }
+      final more = body.intOf(2) ?? 0;
+      cursor = body.bigOf(3) ?? BigInt.zero;
+      if (more == 0 || cursor == BigInt.zero) break;
+    }
+    result.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final left = a.lastMessage?.createdMs ?? 0;
+      final right = b.lastMessage?.createdMs ?? 0;
+      return right.compareTo(left);
+    });
+    return result;
+  }
+
+  /// 读取某会话最近一页消息（新 → 旧）。
+  Future<ImMessagePage> loadMessages(
+    ImConversation conversation, {
+    BigInt? before,
+    int limit = 30,
+  }) async {
+    _ensureLogin();
+    final writer = _PbWriter()
+      ..fieldString(1, conversation.id)
+      ..fieldInt(2, conversation.type)
+      ..fieldBigInt(3, conversation.shortId)
+      ..fieldInt(4, 0)
+      ..fieldBigInt(5, before ?? BigInt.zero)
+      ..fieldInt(6, limit);
+    final body = await _call(_messagesCmd, writer.takeBytes());
+    final messages = <ImMessage>[];
+    for (final raw in body.valuesOf(1)) {
+      if (raw is! Uint8List) continue;
+      final message = _parseMessage(raw);
+      if (message != null && message.visibleTo(selfUid)) messages.add(message);
+    }
+    final next = body.bigOf(2) ?? BigInt.zero;
+    return ImMessagePage(
+      messages: messages,
+      hasMore: (body.intOf(3) ?? 0) != 0,
+      next: next,
+    );
+  }
+
+  /// 刷新单个会话，拿到最新发送票据。
+  Future<ImConversation> refresh(ImConversation conversation) async {
+    _ensureLogin();
+    final inner = _PbWriter()
+      ..fieldString(1, conversation.id)
+      ..fieldBigInt(2, conversation.shortId)
+      ..fieldInt(3, conversation.type);
+    final wrapper = _PbWriter()..fieldMessage(1, inner);
+    final body = await _call(_infoCmd, wrapper.takeBytes());
+    final raw = body.bytesOf(1);
+    final fresh = raw == null ? null : _parseConversation(raw);
+    if (fresh == null || fresh.id != conversation.id || fresh.ticket.isEmpty) {
+      throw const DouyinImException('CONVERSATION', '无法刷新会话票据，请稍后重试');
+    }
+    return fresh;
+  }
+
+  /// 发送一条文字私信。返回服务端消息 ID；无法确认时抛出异常。
+  Future<BigInt> sendText(String text, ImConversation conversation) async {
+    _ensureLogin();
+    final content = jsonEncode({
+      'aweType': 700,
+      'type': 0,
+      'richTextInfos': <Object>[],
+      'text': text,
+    });
+    final clientId = _uuid();
+    final now = DateTime.now();
+    final stime = now.millisecondsSinceEpoch.toString();
+    final message = _PbWriter()
+      ..fieldString(1, conversation.id)
+      ..fieldInt(2, conversation.type)
+      ..fieldBigInt(3, conversation.shortId)
+      ..fieldString(4, content);
+    void ext(String key, String value) {
+      final writer = _PbWriter()
+        ..fieldString(1, key)
+        ..fieldString(2, value);
+      message.fieldMessage(5, writer);
+    }
+
+    ext('a:chat_bubble', '{"bubble_id":"-1","bubble_source":"0"}');
+    ext('s:mentioned_users', '');
+    ext('s:client_message_id', clientId);
+    ext('s:stime', stime);
+    message
+      ..fieldInt(6, 7)
+      ..fieldString(7, conversation.ticket)
+      ..fieldString(8, clientId);
+
+    final body = await _call(_sendCmd, message.takeBytes());
+    final status = body.intOf(3) ?? 0;
+    final message2 = body.subOf(6)?.subOf(_sendCmd);
+    if (status != 0) {
+      final message = body.stringOf(4) ?? '';
+      if (message.toLowerCase().contains('session')) {
+        throw const DouyinImException('SESSION_EXPIRED', '登录会话已失效，请重新登录');
+      }
+      throw DouyinImException(
+        'SEND_$status',
+        message.isEmpty ? '抖音拒绝了这条私信' : message,
+      );
+    }
+    final serverId = message2?.bigOf(1) ?? BigInt.zero;
+    if (serverId > BigInt.zero) return serverId;
+    throw const DouyinImException('UNCONFIRMED', '发送结果未确认，请刷新聊天记录确认后再重试');
+  }
+
+  Future<_PbFields> _call(int cmd, Uint8List payload) async {
+    final envelope = _envelope(cmd, payload);
+    final path = switch (cmd) {
+      _sendCmd => '/v1/message/send',
+      _messagesCmd => '/v1/message/get_by_conversation',
+      _infoCmd => '/v2/conversation/get_info_list',
+      _initCmd => '/v1/message/get_message_by_init',
+      _ => throw DouyinImException('CMD', '未知私信命令 $cmd'),
+    };
+    late http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse('$_origin$path'),
+            headers: {
+              'User-Agent': _web.userAgent,
+              'Accept': 'application/x-protobuf',
+              'Content-Type': 'application/x-protobuf',
+              'Origin': 'https://www.douyin.com',
+              'Referer': 'https://www.douyin.com/',
+              'Cookie': _web.userCookie,
+              // 浏览器禁止手动设置 Cookie，Web 端由同源代理读取该头转发。
+              if (kIsWeb) 'x-douyin-cookie': _web.userCookie,
+            },
+            body: envelope,
+          )
+          .timeout(const Duration(seconds: 25));
+    } catch (error) {
+      throw DouyinImException('NETWORK', '私信接口连接失败：$error');
+    }
+    if (response.statusCode == 403 || response.statusCode == 429) {
+      throw const DouyinImException('RISK_CONTROL', '抖音拒绝了私信请求，请稍后重试');
+    }
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      throw DouyinImException(
+        'HTTP_${response.statusCode}',
+        response.statusCode == 200
+            ? '私信接口返回空响应，登录状态可能已失效'
+            : '私信接口请求失败（HTTP ${response.statusCode}）',
+      );
+    }
+    final top = _decodeFields(response.bodyBytes);
+    if (top == null) {
+      throw const DouyinImException('PROTOCOL', '私信接口返回了无法识别的内容');
+    }
+    final uid = top.bigOf(13) ?? BigInt.zero;
+    if (uid > BigInt.zero) selfUid = uid;
+    final status = top.intOf(3) ?? 0;
+    if (status != 0) {
+      final message = top.stringOf(4) ?? '';
+      if (status == 8 || message.toLowerCase().contains('session')) {
+        throw const DouyinImException('SESSION_EXPIRED', '登录会话已失效，请重新登录');
+      }
+      throw DouyinImException(
+        'UPSTREAM_$status',
+        message.isEmpty ? '私信接口返回异常' : message,
+      );
+    }
+    return top.subOf(6)?.subOf(cmd) ?? _PbFields(const {});
+  }
+
+  Uint8List _envelope(int cmd, Uint8List payload) {
+    _seq += 1;
+    final body = _PbWriter()..fieldBytes(cmd, payload);
+    final writer = _PbWriter()
+      ..fieldInt(1, cmd)
+      ..fieldInt(2, _seq)
+      ..fieldString(3, '0.1.8')
+      ..fieldString(4, '')
+      ..fieldInt(5, 3)
+      ..fieldInt(6, 0)
+      ..fieldString(7, '0d50935:feat/pc-im-group');
+    writer.fieldMessage(8, body);
+    writer
+      ..fieldString(9, '0')
+      ..fieldString(11, 'douyin_pc')
+      ..fieldString(14, '360000');
+    const meta = <(String, String)>[
+      ('session_aid', '6383'),
+      ('session_did', '0'),
+      ('app_name', 'douyin_pc'),
+      ('priority_region', 'cn'),
+      ('cookie_enabled', 'true'),
+      ('browser_language', 'zh-CN'),
+      ('browser_platform', 'Win32'),
+      ('browser_name', 'Mozilla'),
+      ('browser_version', 'Chrome/155.0.0.0'),
+      ('browser_online', 'true'),
+      ('screen_width', '1536'),
+      ('screen_height', '864'),
+      ('referer', 'https://www.douyin.com/'),
+      ('timezone_name', 'Asia/Shanghai'),
+      ('deviceId', '0'),
+      ('is-retry', '0'),
+    ];
+    for (final entry in meta) {
+      final pair = _PbWriter()
+        ..fieldString(1, entry.$1)
+        ..fieldString(2, entry.$2);
+      writer.fieldMessage(15, pair);
+    }
+    writer
+      ..fieldInt(18, 1)
+      ..fieldString(21, 'douyin_web')
+      ..fieldString(22, 'web_sdk');
+    final userAgent = _PbWriter()
+      ..fieldString(1, 'user_agent')
+      ..fieldString(2, _web.userAgent);
+    writer.fieldMessage(15, userAgent);
+    return writer.takeBytes();
+  }
+
+  ImConversation? _parseConversation(Uint8List raw) {
+    final fields = _decodeFields(raw);
+    if (fields == null) return null;
+    final id = fields.stringOf(1) ?? '';
+    if (id.isEmpty) return null;
+    final core = fields.subOf(50);
+    final setting = fields.subOf(51);
+    final participants = <ImParticipant>[];
+    final page = fields.subOf(6);
+    for (final value in page?.valuesOf(1) ?? const <Object>[]) {
+      if (value is! Uint8List) continue;
+      final participant = _decodeFields(value);
+      final uid = participant?.bigOf(1) ?? BigInt.zero;
+      if (uid <= BigInt.zero) continue;
+      participants.add(
+        ImParticipant(uid: uid, secUid: participant?.stringOf(5) ?? ''),
+      );
+    }
+    return ImConversation(
+      id: id,
+      shortId: fields.bigOf(2) ?? BigInt.zero,
+      type: fields.intOf(3) ?? 0,
+      ticket: fields.stringOf(4) ?? '',
+      name: core?.stringOf(5) ?? '',
+      avatar: core?.stringOf(7) ?? '',
+      badge: fields.intOf(10) ?? 0,
+      readBadge: setting?.intOf(16) ?? 0,
+      pinned: (setting?.intOf(7) ?? 0) != 0,
+      muted: (setting?.intOf(6) ?? 0) != 0,
+      mode: core?.intOf(16) ?? 0,
+      coreExt: _mapOf(core?.valuesOf(11)),
+      settingExt: _mapOf(setting?.valuesOf(9)),
+      participants: participants,
+    );
+  }
+
+  ImMessage? _parseMessage(Uint8List raw) {
+    final fields = _decodeFields(raw);
+    if (fields == null) return null;
+    return ImMessage(
+      serverId: fields.bigOf(3) ?? BigInt.zero,
+      index: fields.bigOf(4) ?? BigInt.zero,
+      type: fields.intOf(6) ?? 0,
+      sender: fields.bigOf(7) ?? BigInt.zero,
+      content: fields.stringOf(8) ?? '',
+      createdMs: fields.intOf(10) ?? 0,
+      status: fields.intOf(12) ?? 0,
+      secSender: fields.stringOf(14) ?? '',
+      ext: _mapOf(fields.valuesOf(9)),
+    );
+  }
+
+  Map<String, String> _mapOf(List<Object>? values) {
+    final result = <String, String>{};
+    for (final value in values ?? const <Object>[]) {
+      if (value is! Uint8List) continue;
+      final pair = _decodeFields(value);
+      final key = pair?.stringOf(1);
+      if (key == null || key.isEmpty) continue;
+      result[key] = pair?.stringOf(2) ?? '';
+    }
+    return result;
+  }
+
+  String _uuid() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
+  void close() => _client.close();
+}
+
+class ImMessagePage {
+  const ImMessagePage({
+    required this.messages,
+    required this.hasMore,
+    required this.next,
+  });
+
+  final List<ImMessage> messages;
+  final bool hasMore;
+  final BigInt next;
+}
