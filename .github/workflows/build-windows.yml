@@ -34,11 +34,8 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release --no-tree-shake-icons
-      - name: Package
-        shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath build/doudou-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: doudou-windows
-          path: build/doudou-windows.zip
+          path: build/windows/x64/runner/Release
           if-no-files-found: error

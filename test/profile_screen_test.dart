@@ -145,6 +145,14 @@ void main() {
     expect(find.text('看过的作品会自动记录在这里'), findsOneWidget);
   });
 
+  testWidgets('未登录个人页只展示登录入口', (tester) async {
+    await _pumpProfile(tester);
+
+    expect(find.text('登录抖音'), findsOneWidget);
+    expect(find.text('抖抖号：doudou_guest'), findsNothing);
+    expect(find.text('编辑资料'), findsNothing);
+  });
+
   testWidgets('登录后个人页展示抖音账号资料与关注粉丝数', (tester) async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',

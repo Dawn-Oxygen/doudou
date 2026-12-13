@@ -227,212 +227,235 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: HeroCard(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                width: 72,
-                                height: 72,
-                                child: Stack(
-                                  children: [
-                                    Container(
-                                      width: 72,
-                                      height: 72,
-                                      foregroundDecoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: colors.secondaryContainer,
-                                          width: 2,
-                                        ),
-                                      ),
-                                      child: NetworkAvatar(
-                                        url: account?.avatarUrl ?? '',
-                                        size: 72,
-                                      ),
-                                    ),
-                                    if (!controller.hasCookie)
-                                      Positioned(
-                                        right: 0,
-                                        bottom: 0,
-                                        child: IconButton.filled(
-                                          onPressed: _editProfile,
-                                          icon: const Icon(
-                                            Icons.edit_rounded,
-                                            size: 18,
-                                          ),
-                                          style: IconButton.styleFrom(
-                                            minimumSize: const Size(48, 48),
-                                            visualDensity:
-                                                VisualDensity.standard,
-                                          ),
-                                          tooltip: '编辑资料',
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: Column(
+                      child: loggedIn
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            name,
-                                            style: theme.textTheme.titleLarge,
+                                    SizedBox(
+                                      width: 72,
+                                      height: 72,
+                                      child: Stack(
+                                        children: [
+                                          Container(
+                                            width: 72,
+                                            height: 72,
+                                            foregroundDecoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color:
+                                                    colors.secondaryContainer,
+                                                width: 2,
+                                              ),
+                                            ),
+                                            child: NetworkAvatar(
+                                              url: account?.avatarUrl ?? '',
+                                              size: 72,
+                                            ),
                                           ),
-                                        ),
-                                        if (account?.verified ?? false) ...[
-                                          const SizedBox(width: 5),
-                                          Icon(
-                                            Icons.verified_rounded,
-                                            size: 18,
-                                            color: colors.primary,
+                                          if (!controller.hasCookie)
+                                            Positioned(
+                                              right: 0,
+                                              bottom: 0,
+                                              child: IconButton.filled(
+                                                onPressed: _editProfile,
+                                                icon: const Icon(
+                                                  Icons.edit_rounded,
+                                                  size: 18,
+                                                ),
+                                                style: IconButton.styleFrom(
+                                                  minimumSize: const Size(
+                                                    48,
+                                                    48,
+                                                  ),
+                                                  visualDensity:
+                                                      VisualDensity.standard,
+                                                ),
+                                                tooltip: '编辑资料',
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  name,
+                                                  style: theme
+                                                      .textTheme
+                                                      .titleLarge,
+                                                ),
+                                              ),
+                                              if (account?.verified ??
+                                                  false) ...[
+                                                const SizedBox(width: 5),
+                                                Icon(
+                                                  Icons.verified_rounded,
+                                                  size: 18,
+                                                  color: colors.primary,
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            handle,
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color:
+                                                      colors.onSurfaceVariant,
+                                                ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            bio,
+                                            style: theme.textTheme.bodyMedium
+                                                ?.copyWith(
+                                                  color:
+                                                      colors.onSurfaceVariant,
+                                                ),
                                           ),
                                         ],
-                                      ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      handle,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      bio,
-                                      style: theme.textTheme.bodyMedium
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
+                                      ),
                                     ),
                                   ],
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              ActionChip(
-                                avatar: const Icon(
-                                  Icons.cloud_done_outlined,
-                                  size: 16,
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    ActionChip(
+                                      avatar: const Icon(
+                                        Icons.cloud_done_outlined,
+                                        size: 16,
+                                      ),
+                                      label: Text(controller.connectionLabel),
+                                      labelStyle: theme.textTheme.labelLarge,
+                                      onPressed: () =>
+                                          showSettingsScreen(context),
+                                    ),
+                                    if (account != null)
+                                      ActionChip(
+                                        avatar: const Icon(
+                                          Icons.video_library_outlined,
+                                          size: 16,
+                                        ),
+                                        label: const Text('我的抖音作品'),
+                                        labelStyle: theme.textTheme.labelLarge,
+                                        onPressed: () =>
+                                            _openAccountWorks(account),
+                                      ),
+                                    if (_accountError != null &&
+                                        account == null)
+                                      ActionChip(
+                                        avatar: Icon(
+                                          Icons.error_outline_rounded,
+                                          size: 17,
+                                          color: colors.error,
+                                        ),
+                                        label: const Text('账号资料读取失败，点按重试'),
+                                        labelStyle: theme.textTheme.labelLarge,
+                                        onPressed: _loadAccount,
+                                      ),
+                                  ],
                                 ),
-                                label: Text(controller.connectionLabel),
-                                labelStyle: theme.textTheme.labelLarge,
-                                onPressed: () => showSettingsScreen(context),
-                              ),
-                              if (account != null)
-                                ActionChip(
-                                  avatar: const Icon(
-                                    Icons.video_library_outlined,
-                                    size: 16,
+                                const SizedBox(height: 12),
+                                if (account == null)
+                                  Row(
+                                    children: [
+                                      _ProfileStat(
+                                        value: followingCount,
+                                        label: '关注',
+                                      ),
+                                      _ProfileStat(
+                                        value: liked.length,
+                                        label: '喜欢',
+                                      ),
+                                      _ProfileStat(
+                                        value: saved.length,
+                                        label: '收藏',
+                                      ),
+                                      _ProfileStat(
+                                        value: history.length,
+                                        label: '历史',
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  Row(
+                                    children: [
+                                      _ProfileStat(
+                                        value: account.followingCount,
+                                        label: '关注',
+                                        compact: true,
+                                        onTap: () => showUserListScreen(
+                                          context,
+                                          secUid: account.id,
+                                          title: '${account.nickname} 的关注',
+                                          followers: false,
+                                        ),
+                                      ),
+                                      _ProfileStat(
+                                        value: account.followerCount,
+                                        label: '粉丝',
+                                        compact: true,
+                                        onTap: () => showUserListScreen(
+                                          context,
+                                          secUid: account.id,
+                                          title: '${account.nickname} 的粉丝',
+                                          followers: true,
+                                        ),
+                                      ),
+                                      _ProfileStat(
+                                        value: account.totalLikes,
+                                        label: '获赞',
+                                        compact: true,
+                                      ),
+                                    ],
                                   ),
-                                  label: const Text('我的抖音作品'),
-                                  labelStyle: theme.textTheme.labelLarge,
-                                  onPressed: () => _openAccountWorks(account),
-                                ),
-                              if (_accountError != null && account == null)
-                                ActionChip(
-                                  avatar: Icon(
-                                    Icons.error_outline_rounded,
-                                    size: 17,
-                                    color: colors.error,
+                                if (!controller.hasCookie ||
+                                    account == null) ...[
+                                  const SizedBox(height: 14),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 8,
+                                    children: [
+                                      if (!controller.hasCookie)
+                                        FilledButton.icon(
+                                          onPressed: () =>
+                                              showLoginSheet(context),
+                                          icon: const Icon(
+                                            Icons.qr_code_2_rounded,
+                                            size: 18,
+                                          ),
+                                          label: const Text('登录抖音'),
+                                        ),
+                                      if (account == null)
+                                        FilledButton.tonalIcon(
+                                          onPressed: _editProfile,
+                                          icon: const Icon(
+                                            Icons.edit_outlined,
+                                            size: 18,
+                                          ),
+                                          label: const Text('编辑资料'),
+                                        ),
+                                    ],
                                   ),
-                                  label: const Text('账号资料读取失败，点按重试'),
-                                  labelStyle: theme.textTheme.labelLarge,
-                                  onPressed: _loadAccount,
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          if (account == null)
-                            Row(
-                              children: [
-                                _ProfileStat(
-                                  value: followingCount,
-                                  label: '关注',
-                                ),
-                                _ProfileStat(value: liked.length, label: '喜欢'),
-                                _ProfileStat(value: saved.length, label: '收藏'),
-                                _ProfileStat(
-                                  value: history.length,
-                                  label: '历史',
-                                ),
+                                ],
                               ],
                             )
-                          else
-                            Row(
-                              children: [
-                                _ProfileStat(
-                                  value: account.followingCount,
-                                  label: '关注',
-                                  compact: true,
-                                  onTap: () => showUserListScreen(
-                                    context,
-                                    secUid: account.id,
-                                    title: '${account.nickname} 的关注',
-                                    followers: false,
-                                  ),
-                                ),
-                                _ProfileStat(
-                                  value: account.followerCount,
-                                  label: '粉丝',
-                                  compact: true,
-                                  onTap: () => showUserListScreen(
-                                    context,
-                                    secUid: account.id,
-                                    title: '${account.nickname} 的粉丝',
-                                    followers: true,
-                                  ),
-                                ),
-                                _ProfileStat(
-                                  value: account.totalLikes,
-                                  label: '获赞',
-                                  compact: true,
-                                ),
-                              ],
-                            ),
-                          if (!controller.hasCookie || account == null) ...[
-                            const SizedBox(height: 14),
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 8,
-                              children: [
-                                if (!controller.hasCookie)
-                                  FilledButton.icon(
-                                    onPressed: () => showLoginSheet(context),
-                                    icon: const Icon(
-                                      Icons.qr_code_2_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text('登录抖音'),
-                                  ),
-                                if (account == null)
-                                  FilledButton.tonalIcon(
-                                    onPressed: _editProfile,
-                                    icon: const Icon(
-                                      Icons.edit_outlined,
-                                      size: 18,
-                                    ),
-                                    label: const Text('编辑资料'),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
+                          : const _LoginHero(),
                     ),
                   ),
                 ),
@@ -546,6 +569,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
+  }
+}
+
+/// 未登录时的个人卡片：只保留登录入口，不展示访客资料与本机统计。
+class _LoginHero extends StatelessWidget {
+  const _LoginHero();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.account_circle_outlined, size: 64, color: colors.primary),
+        const SizedBox(height: 12),
+        Text('登录后查看个人主页', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 6),
+        Text(
+          '同步抖音账号资料、作品、喜欢、收藏与观看历史。',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 18),
+        FilledButton.icon(
+          onPressed: () => showLoginSheet(context),
+          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+          label: const Text('登录抖音'),
+        ),
+      ],
+    );
   }
 }
 

@@ -55,6 +55,8 @@ class _MonogramD extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.shortestSide;
+    // 与静态图标一致：D 字向右做 1.5% 的视觉校正。
+    canvas.translate(s * 0.015, 0);
     final h = s * 0.54;
     final t = h * 0.16;
     final r = h / 2;
