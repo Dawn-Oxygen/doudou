@@ -11,6 +11,17 @@ double _contrast(Color first, Color second) {
 
 void main() {
   group('$AppTheme', () {
+    test('TextTheme 使用内置中文字体而不是 Roboto', () {
+      final theme = AppTheme.light();
+      expect(theme.textTheme.titleLarge?.fontFamily, AppTheme.fontFamily);
+      expect(theme.textTheme.bodyMedium?.fontFamily, AppTheme.fontFamily);
+      expect(theme.textTheme.labelLarge?.fontFamily, AppTheme.fontFamily);
+      expect(
+        theme.primaryTextTheme.bodyMedium?.fontFamily,
+        AppTheme.fontFamily,
+      );
+    });
+
     for (final color in AppColor.values) {
       for (final brightness in Brightness.values) {
         test('${color.name} ${brightness.name} keeps semantic contrast', () {

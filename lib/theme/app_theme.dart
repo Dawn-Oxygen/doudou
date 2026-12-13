@@ -13,6 +13,9 @@ class AppTheme {
   static const like = Color(0xFFFE2C55);
   static const collect = Color(0xFFFFC24B);
 
+  /// 内置中文字体；必须显式应用到合并后的 TextTheme，避免被 Roboto 覆盖。
+  static const fontFamily = 'NotoSansSC';
+
   /// 品牌分层表面：深色为炭墨底，浅色为暖灰底 + 纯白卡片。
   static const lightSurface = Color(0xFFF2F2F7);
   static const darkSurface = Color(0xFF0D1110);
@@ -101,7 +104,7 @@ class AppTheme {
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      fontFamily: 'NotoSansSC',
+      fontFamily: fontFamily,
       visualDensity: VisualDensity.standard,
       materialTapTargetSize: MaterialTapTargetSize.padded,
       splashFactory: InkSparkle.splashFactory,
@@ -522,7 +525,9 @@ class AppTheme {
   static TextTheme _textTheme(TextTheme base, ColorScheme scheme) {
     // ThemeData 的 textTheme 只带颜色，几何尺寸由 Typography 提供；
     // 这里先合并 M3 基线字号，保证主题自身就是完整可用的排版系统。
-    final resolved = Typography.material2021().englishLike.merge(base);
+    final resolved = Typography.material2021().englishLike
+        .merge(base)
+        .apply(fontFamily: fontFamily);
 
     TextStyle? style(TextStyle? source, {required FontWeight weight}) =>
         source?.copyWith(color: scheme.onSurface, fontWeight: weight);
