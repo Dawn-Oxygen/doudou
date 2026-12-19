@@ -627,15 +627,20 @@ class _VideoSurfaceState extends State<VideoSurface> {
                   children: [
                     if (value.isInitialized)
                       IgnorePointer(
-                        child: ColoredBox(
-                          color: Colors.black,
-                          child: FittedBox(
-                            fit: _preferences!.videoFit.fit,
-                            clipBehavior: Clip.hardEdge,
-                            child: SizedBox(
-                              width: value.size.width,
-                              height: value.size.height,
-                              child: VideoPlayer(controller),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => ColoredBox(
+                            color: Colors.black,
+                            child: FittedBox(
+                              fit: _preferences!.videoFit.resolve(
+                                videoSize: value.size,
+                                viewportSize: constraints.biggest,
+                              ),
+                              clipBehavior: Clip.hardEdge,
+                              child: SizedBox(
+                                width: value.size.width,
+                                height: value.size.height,
+                                child: VideoPlayer(controller),
+                              ),
                             ),
                           ),
                         ),

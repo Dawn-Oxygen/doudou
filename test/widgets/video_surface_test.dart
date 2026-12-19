@@ -39,6 +39,7 @@ class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
   final positions = <int, Duration>{};
   bool autoInitialize = true;
   int positionReads = 0;
+  Size videoSize = const Size(1920, 1080);
 
   @override
   Future<void> init() async {}
@@ -61,7 +62,7 @@ class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
       platform_interface.VideoEvent(
         eventType: platform_interface.VideoEventType.initialized,
         duration: _post.duration,
-        size: const Size(1920, 1080),
+        size: videoSize,
       ),
     );
   }
@@ -153,14 +154,21 @@ Future<void> _closeOptions(WidgetTester tester) async {
   expect(find.byType(ChoiceChip), findsNothing);
 }
 
-void _expectFit(WidgetTester tester, VideoFit fit) {
+void _expectFit(
+  WidgetTester tester,
+  VideoFit fit, {
+  Size videoSize = const Size(1920, 1080),
+}) {
   final fitted = find.descendant(
     of: _surface,
     matching: find.byType(FittedBox),
   );
   expect(fitted, findsOneWidget);
   final widget = tester.widget<FittedBox>(fitted);
-  expect(widget.fit, fit.fit);
+  expect(
+    widget.fit,
+    fit.resolve(videoSize: videoSize, viewportSize: tester.getSize(_surface)),
+  );
   expect(widget.clipBehavior, Clip.hardEdge);
   final blackBackground = find.ancestor(
     of: fitted,
@@ -169,9 +177,9 @@ void _expectFit(WidgetTester tester, VideoFit fit) {
     ),
   );
   expect(blackBackground, findsOneWidget);
-  final videoSize = widget.child! as SizedBox;
-  expect(videoSize.width, 1920);
-  expect(videoSize.height, 1080);
+  final videoBox = widget.child! as SizedBox;
+  expect(videoBox.width, videoSize.width);
+  expect(videoBox.height, videoSize.height);
 }
 
 void _surfaceTest(
@@ -332,6 +340,34 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    _surfaceTest('竖屏容器里横屏视频完整显示，竖屏视频仍铺满', (tester) async {
+      await pumpSurface(tester);
+      _expectFit(tester, VideoFit.adaptive);
+      expect(
+        tester
+            .widget<FittedBox>(
+              find.descendant(of: _surface, matching: find.byType(FittedBox)),
+            )
+            .fit,
+        BoxFit.contain,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      platform.videoSize = const Size(1080, 1920);
+      await pumpSurface(tester);
+      _expectFit(tester, VideoFit.adaptive, videoSize: const Size(1080, 1920));
+      expect(
+        tester
+            .widget<FittedBox>(
+              find.descendant(of: _surface, matching: find.byType(FittedBox)),
+            )
+            .fit,
+        BoxFit.cover,
+      );
+      expect(tester.takeException(), isNull);
+    });
 
     _surfaceTest(
       'autoplay disabled still allows repeated manual play and pause',

@@ -36,13 +36,42 @@ enum StartupPage {
 }
 
 enum VideoFit {
-  contain('完整显示', BoxFit.contain),
-  cover('裁剪填充', BoxFit.cover);
+  adaptive('智能适配'),
+  contain('完整显示'),
+  cover('裁剪填充');
 
-  const VideoFit(this.label, this.fit);
+  const VideoFit(this.label);
 
   final String label;
-  final BoxFit fit;
+
+  /// 计算实际填充方式。
+  ///
+  /// 智能适配只在「横屏视频 + 竖屏容器」时完整显示，
+  /// 避免手机竖屏把横屏画面放大后裁掉大半；其余组合保持铺满。
+  BoxFit resolve({required Size videoSize, required Size viewportSize}) {
+    if (this == VideoFit.contain) return BoxFit.contain;
+    if (this == VideoFit.cover) return BoxFit.cover;
+    final landscapeVideo = videoSize.width > videoSize.height;
+    final portraitViewport = viewportSize.width < viewportSize.height;
+    return landscapeVideo && portraitViewport ? BoxFit.contain : BoxFit.cover;
+  }
+}
+
+/// 读取画面适配设置。
+///
+/// 旧版本只保存 `video_fit`，且默认值是裁剪填充；升级后统一迁移为智能适配，
+/// 避免手机竖屏继续把横屏视频裁掉大半。旧版本里主动选过「完整显示」的保持原样。
+VideoFit _readVideoFit(Map<String, dynamic> json) {
+  final stored = json['video_fit_mode'];
+  if (stored is String) {
+    return VideoFit.values.firstWhere(
+      (value) => value.name == stored,
+      orElse: () => VideoFit.adaptive,
+    );
+  }
+  return json['video_fit'] == VideoFit.contain.name
+      ? VideoFit.contain
+      : VideoFit.adaptive;
 }
 
 @immutable
@@ -58,7 +87,7 @@ class AppPreferences {
     this.autoPlay = true,
     this.loopPlayback = true,
     this.playbackSpeed = 1,
-    this.videoFit = VideoFit.cover,
+    this.videoFit = VideoFit.adaptive,
     this.resumePlayback = true,
     this.immersiveMode = false,
     this.autoPlayNext = false,
@@ -161,10 +190,7 @@ class AppPreferences {
       playbackSpeed: speed is num && playbackSpeeds.contains(speed.toDouble())
           ? speed.toDouble()
           : 1,
-      videoFit: VideoFit.values.firstWhere(
-        (value) => value.name == json['video_fit'],
-        orElse: () => VideoFit.cover,
-      ),
+      videoFit: _readVideoFit(json),
       resumePlayback: json['resume_playback'] is bool
           ? json['resume_playback'] as bool
           : true,
@@ -191,7 +217,7 @@ class AppPreferences {
     'auto_play': autoPlay,
     'loop_playback': loopPlayback,
     'playback_speed': playbackSpeed,
-    'video_fit': videoFit.name,
+    'video_fit_mode': videoFit.name,
     'resume_playback': resumePlayback,
     'immersive_mode': immersiveMode,
     'auto_play_next': autoPlayNext,

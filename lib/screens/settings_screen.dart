@@ -423,7 +423,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    '完整显示保留全部画面，可能出现黑边；裁剪填充铺满屏幕，可能裁掉部分画面。',
+                    '智能适配会在手机竖屏里完整显示横屏视频，其余情况铺满屏幕；完整显示始终保留全部画面，裁剪填充则始终铺满。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
