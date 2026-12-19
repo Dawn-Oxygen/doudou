@@ -103,24 +103,21 @@ Widget _app(AppController controller, {String initialQuery = '猫咪'}) {
 }
 
 void main() {
-  testWidgets('未登录搜索时提示登录且不请求搜索接口', (tester) async {
+  testWidgets('未登录也可以搜索作品', (tester) async {
     final requests = <Uri>[];
     final controller = await _controller(requests: requests);
 
     await tester.pumpWidget(_app(controller));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('搜索“猫咪”需要登录'), findsOneWidget);
-    expect(find.text('前往设置登录'), findsOneWidget);
-    expect(find.text('排序 · 综合'), findsNothing);
-    expect(
-      requests.where(
-        (url) =>
-            url.path == '/aweme/v1/web/search/item/' ||
-            url.path == '/aweme/v1/web/general/search/single/',
-      ),
-      isEmpty,
-    );
+    expect(find.byType(PostGridCard), findsOneWidget);
+    expect(find.text('1 条'), findsOneWidget);
+    expect(find.textContaining('需要登录'), findsNothing);
+    final searches = requests
+        .where((url) => url.path == '/aweme/v1/web/general/search/single/')
+        .toList();
+    expect(searches, isNotEmpty);
+    expect(searches.single.queryParameters['search_channel'], 'aweme_general');
   });
 
   testWidgets('登录后搜索页展示远程作品与数量', (tester) async {
@@ -136,10 +133,7 @@ void main() {
         .where((url) => url.path == '/aweme/v1/web/general/search/single/')
         .toList();
     expect(searches.single.queryParameters['keyword'], '猫咪');
-    expect(
-      searches.single.queryParameters['search_channel'],
-      'aweme_video_web',
-    );
+    expect(searches.single.queryParameters['search_channel'], 'aweme_general');
   });
 
   testWidgets('空搜索页展示最近搜索记录', (tester) async {
@@ -192,15 +186,15 @@ void main() {
     expect(searches.last.queryParameters['publish_time'], '7');
     expect(find.text('时间 · 一周内'), findsOneWidget);
 
+    final beforeReset = searches.length;
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
 
     searches = requests
         .where((url) => url.path == '/aweme/v1/web/general/search/single/')
         .toList();
-    expect(searches.last.queryParameters['sort_type'], '0');
-    expect(searches.last.queryParameters['publish_time'], '0');
-    expect(searches.last.queryParameters['is_filter_search'], '0');
+    // 恢复到初始筛选条件时直接复用 10 分钟内的搜索结果，不再多打一次风控接口。
+    expect(searches, hasLength(beforeReset));
     expect(find.text('排序 · 综合'), findsOneWidget);
     expect(find.text('时间 · 不限'), findsOneWidget);
   });

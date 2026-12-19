@@ -56,6 +56,15 @@ Future<AppController> _controller({List<Uri>? requests}) async {
         'has_more': 0,
       });
     }
+    if (request.url.path == '/aweme/v1/web/general/search/single/') {
+      return _json({
+        'status_code': 0,
+        'data': [
+          {'aweme_info': _aweme('7372484719360687403', '搜索结果视频')},
+        ],
+        'has_more': 0,
+      });
+    }
     return http.Response('{}', 404);
   });
   final controller = AppController(
@@ -108,7 +117,9 @@ void main() {
 
     await tester.tap(find.byTooltip('搜索相关内容'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('搜索“测试热点”需要登录'), findsOneWidget);
+    expect(find.textContaining('需要登录'), findsNothing);
+    expect(find.text('搜索结果视频'), findsOneWidget);
+    expect(find.text('1 条'), findsOneWidget);
   });
 
   testWidgets('可在榜单内连续切换上一条与下一条', (tester) async {

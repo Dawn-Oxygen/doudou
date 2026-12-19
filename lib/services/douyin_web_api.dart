@@ -42,11 +42,24 @@ class VideoPage {
     required this.items,
     required this.cursor,
     required this.hasMore,
+    this.searchId = '',
+    this.backtrace = '',
   });
 
   final List<VideoPost> items;
   final String? cursor;
   final bool hasMore;
+
+  /// 搜索接口下发的翻页票据；后续页必须原样带回。
+  final String searchId;
+  final String backtrace;
+}
+
+class _CachedSearchPage {
+  const _CachedSearchPage(this.page, this.at);
+
+  final VideoPage page;
+  final DateTime at;
 }
 
 class AuthorPage {
@@ -286,11 +299,11 @@ class DouyinWebApi {
   }
 
   /// 综合搜索作品，翻页使用 offset 游标。
-  /// 搜索视频。
   ///
-  /// 抖音搜索是风控最敏感的接口：按 douyin-tv 的口径使用
-  /// `/aweme/v1/web/general/search/single/` + `tab_search`，并限制请求频率；
-  /// 命中 `verify_check` 时抛错冷却，避免把风控空响应当成“无结果”。
+  /// 按 douyin-tv 的实测口径：`general/search/single` + `aweme_general`
+  /// + `normal_search` 最稳；首屏带筛选配置，翻页原样带回 `search_id`
+  /// 与 `backtrace`。搜索是风控最敏感的接口，命中风控时熔断冷却，
+  /// 不再混打 `search/item`（该垂类接口极易弹滑块）。
   /// [sortType] 0 综合 / 1 最多点赞 / 2 最新；[publishTime] 0 不限 / 1 一天内 / 7 一周内 / 180 半年内。
   Future<VideoPage> searchVideos(
     String keyword, {
@@ -299,25 +312,38 @@ class DouyinWebApi {
     int sortType = 0,
     int publishTime = 0,
     String searchChannel = 'aweme_general',
+    String searchId = '',
+    String backtrace = '',
   }) async {
     final trimmed = keyword.trim();
     if (trimmed.isEmpty) {
       return const VideoPage(items: [], cursor: null, hasMore: false);
     }
-    await _throttleSearch();
     final offset = cursor ?? '0';
+    final cacheKey =
+        '${hasUserCookie ? 'u' : 'g'}:$trimmed|$offset|$searchChannel'
+        '|$sortType|$publishTime|$searchId';
+    final cached = _searchCache[cacheKey];
+    if (cached != null &&
+        DateTime.now().difference(cached.at) < const Duration(minutes: 10)) {
+      return cached.page;
+    }
+    await _ensureSession();
+    await _throttleSearch();
     final hasFilter = sortType != 0 || publishTime != 0;
-    final uifid = _userCookies['UIFID'] ?? _userCookies['UIFID_TEMP'] ?? '';
-    final verifyFp = _userCookies['s_v_web_id'] ?? '';
+    final uifid =
+        _cookies['UIFID'] ??
+        _cookies['UIFID_TEMP'] ??
+        _userCookies['UIFID'] ??
+        _userCookies['UIFID_TEMP'] ??
+        '';
+    final verifyFp = _ensureVerifyFp();
     final params = <String, String>{
       'keyword': trimmed,
       'offset': offset,
       'count': '$count',
-      'search_channel':
-          searchChannel == 'aweme_user_web' || searchChannel == 'aweme_live'
-          ? searchChannel
-          : 'aweme_video_web',
-      'search_source': 'tab_search',
+      'search_channel': searchChannel,
+      'search_source': 'normal_search',
       'query_correct_type': '1',
       'is_filter_search': hasFilter ? '1' : '0',
       'sort_type': '$sortType',
@@ -325,39 +351,36 @@ class DouyinWebApi {
       'filter_duration': '0',
       'enable_history': '1',
       'from_group_id': '',
-      'need_filter_settings': '0',
+      'need_filter_settings': offset == '0' ? '1' : '0',
       'list_type': 'single',
       'disable_rs': '0',
+      if (searchChannel == 'aweme_general')
+        'pc_search_top_1_params': '{"enable_ai_search_top_1":1}',
       if (uifid.isNotEmpty) 'uifid': uifid,
       if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
       if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      if (searchId.isNotEmpty) 'search_id': searchId,
+      if (backtrace.isNotEmpty) 'backtrace': backtrace,
     };
 
-    var data = await _get(
+    final data = await _searchGet(
       '/aweme/v1/web/general/search/single/',
       params,
-      referer: 'https://www.douyin.com/search',
+      referer:
+          'https://www.douyin.com/search/${Uri.encodeComponent(trimmed)}'
+          '?type=general',
     );
     if (_isVerifyCheck(data)) {
-      _searchBlockedUntil = DateTime.now().add(const Duration(seconds: 90));
+      _enterSearchCooldown();
       throw _verifyCheckError();
     }
-    var page = _parseSearchPage(data, offset);
-    // 首屏为空时回退到 search/item，兼容接口灰度。
-    if (page.items.isEmpty && offset == '0') {
-      await _throttleSearch();
-      data = await _get(
-        '/aweme/v1/web/search/item/',
-        params,
-        referer:
-            'https://www.douyin.com/search/${Uri.encodeComponent(trimmed)}'
-            '?type=video',
-      );
-      if (_isVerifyCheck(data)) {
-        _searchBlockedUntil = DateTime.now().add(const Duration(seconds: 90));
-        throw _verifyCheckError();
+    final page = _parseSearchPage(data, offset);
+    if (page.items.isNotEmpty) {
+      _searchBlockStreak = 0;
+      if (_searchCache.length >= 24) {
+        _searchCache.remove(_searchCache.keys.first);
       }
-      page = _parseSearchPage(data, offset);
+      _searchCache[cacheKey] = _CachedSearchPage(page, DateTime.now());
     }
     return page;
   }
@@ -367,15 +390,42 @@ class DouyinWebApi {
     '抖音要求搜索人机验证：请点击「去抖音网页验证」完成验证后再重试',
   );
 
+  /// 搜索专用请求：把空响应、HTTP 403 与滑块头都视为风控，而不是登录问题。
+  Future<Map<String, dynamic>> _searchGet(
+    String path,
+    Map<String, String> params, {
+    String? referer,
+  }) async {
+    try {
+      return await _get(path, params, referer: referer, riskAware: true);
+    } on DouyinApiException catch (error) {
+      if (error.code == 'VERIFY_CHECK') _enterSearchCooldown();
+      rethrow;
+    }
+  }
+
   DateTime? _searchLastAt;
   DateTime? _searchBlockedUntil;
+  int _searchBlockStreak = 0;
+  final Map<String, _CachedSearchPage> _searchCache = {};
 
-  /// 两次搜索至少间隔 2.5 秒；verify_check 后冷却 90 秒。
+  /// 风控冷却：60 → 120 → 180 秒；游客态同时轮换指纹，避免继续绑定旧滑块。
+  void _enterSearchCooldown() {
+    _searchBlockStreak = (_searchBlockStreak + 1).clamp(1, 3);
+    _searchBlockedUntil = DateTime.now().add(
+      Duration(seconds: 60 * _searchBlockStreak),
+    );
+    if (!hasUserCookie) {
+      _cookies['s_v_web_id'] = _randomVerifyFp();
+    }
+  }
+
+  /// 两次搜索至少间隔 3 秒，并加入随机抖动；冷却期内直接拒绝。
   Future<void> _throttleSearch() async {
     final now = DateTime.now();
     final blocked = _searchBlockedUntil;
     if (blocked != null && now.isBefore(blocked)) {
-      final seconds = blocked.difference(now).inSeconds.clamp(1, 90);
+      final seconds = blocked.difference(now).inSeconds.clamp(1, 180);
       throw DouyinApiException(
         'SEARCH_COOLDOWN',
         '搜索验证冷却中，请 $seconds 秒后再试',
@@ -384,16 +434,27 @@ class DouyinWebApi {
     }
     final last = _searchLastAt;
     if (last != null) {
-      final wait = const Duration(milliseconds: 2500) - now.difference(last);
+      final gap =
+          const Duration(milliseconds: 3000) +
+          Duration(milliseconds: _random.nextInt(900));
+      final wait = gap - now.difference(last);
       if (wait > Duration.zero) await Future<void>.delayed(wait);
     }
     _searchLastAt = DateTime.now();
   }
 
   bool _isVerifyCheck(Map<String, dynamic> data) {
+    final status = _int(data['status_code']);
+    if (status == 8 || status == 2154 || status == 10000) return true;
     final info = data['search_nil_info'];
     if (info is! Map) return false;
-    return '${info['search_nil_type'] ?? ''}' == 'verify_check' ||
+    const riskyTypes = {
+      'verify_check',
+      'verify_code',
+      'risk_control',
+      'captcha',
+    };
+    return riskyTypes.contains('${info['search_nil_type'] ?? ''}') ||
         '${info['search_nil_item'] ?? ''}' == 'verify_check';
   }
 
@@ -438,12 +499,22 @@ class DouyinWebApi {
           data['has_more'] ??
           nestedMeta?['has_more'],
     );
+    final logPb = data['log_pb'];
+    final extra = data['extra'];
+    final searchId = _text(
+      meta?['search_id'] ??
+          (logPb is Map ? logPb['impr_id'] : null) ??
+          (extra is Map ? extra['logid'] : null),
+    );
+    final backtrace = _text(meta?['backtrace']);
     return VideoPage(
       items: posts,
       cursor: posts.isEmpty
           ? null
           : '${reported > 0 ? reported : start + posts.length}',
       hasMore: hasMore == 1,
+      searchId: searchId,
+      backtrace: backtrace,
     );
   }
 
@@ -455,7 +526,7 @@ class DouyinWebApi {
   }) async {
     _requireLogin('搜索用户');
     await _throttleSearch();
-    final data = await _get('/aweme/v1/web/search/item/', {
+    final data = await _searchGet('/aweme/v1/web/search/item/', {
       'keyword': keyword.trim(),
       'offset': cursor ?? '0',
       'count': '$count',
@@ -465,7 +536,7 @@ class DouyinWebApi {
       'is_filter_search': '0',
     });
     if (_isVerifyCheck(data)) {
-      _searchBlockedUntil = DateTime.now().add(const Duration(seconds: 90));
+      _enterSearchCooldown();
       throw _verifyCheckError();
     }
     final rows = data['user_list'];
@@ -492,7 +563,7 @@ class DouyinWebApi {
   }) async {
     _requireLogin('搜索直播');
     await _throttleSearch();
-    final data = await _get('/aweme/v1/web/search/item/', {
+    final data = await _searchGet('/aweme/v1/web/search/item/', {
       'keyword': keyword.trim(),
       'offset': cursor ?? '0',
       'count': '$count',
@@ -502,7 +573,7 @@ class DouyinWebApi {
       'is_filter_search': '0',
     });
     if (_isVerifyCheck(data)) {
-      _searchBlockedUntil = DateTime.now().add(const Duration(seconds: 90));
+      _enterSearchCooldown();
       throw _verifyCheckError();
     }
     final candidates = <Object?>[
@@ -658,14 +729,7 @@ class DouyinWebApi {
   String _ensureVerifyFp() {
     final existing = _cookies['s_v_web_id'];
     if (existing != null && existing.isNotEmpty) return existing;
-    const chars =
-        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    String segment(int length) => List.generate(
-      length,
-      (_) => chars[_random.nextInt(chars.length)],
-    ).join();
-    final value =
-        'verify_${segment(8)}_${segment(8)}_${segment(4)}_${segment(4)}_${segment(11)}';
+    final value = _randomVerifyFp();
     _cookies['s_v_web_id'] = value;
     return value;
   }
@@ -1416,6 +1480,7 @@ class DouyinWebApi {
     bool reply = false,
     bool signed = true,
     bool includeWebid = true,
+    bool riskAware = false,
     String? referer,
   }) {
     return _request(
@@ -1425,6 +1490,7 @@ class DouyinWebApi {
       reply: reply,
       signed: signed,
       includeWebid: includeWebid,
+      riskAware: riskAware,
       referer: referer,
     );
   }
@@ -1444,6 +1510,7 @@ class DouyinWebApi {
     bool reply = false,
     bool signed = true,
     bool includeWebid = true,
+    bool riskAware = false,
     String? referer,
     Map<String, String>? form,
   }) async {
@@ -1502,7 +1569,13 @@ class DouyinWebApi {
       // 抖音会下发会话级 msToken，后续请求沿用可降低风控概率。
       _cookies['msToken'] = issuedToken;
     }
+    if (riskAware &&
+        (response.headers['x-vc-bdturing-parameters'] ?? '').isNotEmpty) {
+      // 搜索风控会带滑块参数，即使 HTTP 状态是 200 也不能当正常结果。
+      throw _verifyCheckError();
+    }
     if (response.statusCode == 403 || response.statusCode == 429) {
+      if (riskAware) throw _verifyCheckError();
       throw DouyinApiException(
         'RISK_CONTROL',
         '抖音拒绝了本次请求（HTTP ${response.statusCode}），请稍后重试或更换网络',
@@ -1516,6 +1589,8 @@ class DouyinWebApi {
       );
     }
     if (response.bodyBytes.isEmpty) {
+      // 搜索静默风控常见返回 200 + 空响应体，不能误判成登录失效。
+      if (riskAware) throw _verifyCheckError();
       throw DouyinApiException(
         'LOGIN_REQUIRED',
         hasUserCookie
@@ -1540,6 +1615,10 @@ class DouyinWebApi {
     }
     final statusCode = _int(envelope['status_code']);
     if (statusCode != 0) {
+      if (riskAware &&
+          (statusCode == 8 || statusCode == 2154 || statusCode == 10000)) {
+        throw _verifyCheckError();
+      }
       throw DouyinApiException(
         'UPSTREAM_$statusCode',
         _statusMessage(statusCode),
@@ -1600,6 +1679,15 @@ class DouyinWebApi {
     final msToken = _userCookies['msToken'] ?? '';
     if (msToken.isEmpty) {
       _cookies['msToken'] = _randomToken(120);
+    }
+    // 网页端每个请求都会带 s_v_web_id / UIFID；缺失时补一个稳定指纹，
+    // 搜索等敏感接口缺它更容易被判定为异常会话。
+    if ((_cookies['s_v_web_id'] ?? '').isEmpty) {
+      _cookies['s_v_web_id'] = _randomVerifyFp();
+    }
+    if ((_cookies['UIFID'] ?? '').isEmpty &&
+        (_cookies['UIFID_TEMP'] ?? '').isEmpty) {
+      _cookies['UIFID_TEMP'] = _randomHex(80);
     }
     _webid = await _fetchWebid();
     _sessionReady = true;
@@ -1777,6 +1865,25 @@ class DouyinWebApi {
       buffer.write(chars[_random.nextInt(chars.length)]);
     }
     return buffer.toString();
+  }
+
+  /// 生成网页端的 `s_v_web_id` 指纹（verify_8_8_4_4_11）。
+  static String _randomVerifyFp() {
+    const chars =
+        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    String block(int length) => List.generate(
+      length,
+      (_) => chars[_random.nextInt(chars.length)],
+    ).join();
+    return 'verify_${block(8)}_${block(8)}_${block(4)}_${block(4)}_${block(11)}';
+  }
+
+  static String _randomHex(int length) {
+    const chars = '0123456789abcdef';
+    return List.generate(
+      length,
+      (_) => chars[_random.nextInt(chars.length)],
+    ).join();
   }
 
   void close() => _client.close();

@@ -607,6 +607,14 @@ void main() {
           ],
           'cursor': 20,
           'has_more': 1,
+          'business_config': {
+            'next_page': {
+              'cursor': 20,
+              'has_more': 1,
+              'search_id': 'search-id-1',
+              'backtrace': 'backtrace-1',
+            },
+          },
         });
       }
       return http.Response('{}', 404);
@@ -621,14 +629,21 @@ void main() {
     );
     expect(request.url.queryParameters['keyword'], '猫咪');
     expect(request.url.queryParameters['offset'], '0');
-    expect(request.url.queryParameters['search_channel'], 'aweme_video_web');
-    expect(request.url.queryParameters['search_source'], 'tab_search');
+    expect(request.url.queryParameters['search_channel'], 'aweme_general');
+    expect(request.url.queryParameters['search_source'], 'normal_search');
     expect(request.url.queryParameters['sort_type'], '0');
     expect(request.url.queryParameters['publish_time'], '0');
     expect(request.url.queryParameters['is_filter_search'], '0');
+    expect(request.url.queryParameters['need_filter_settings'], '1');
+    expect(
+      request.url.queryParameters['pc_search_top_1_params'],
+      '{"enable_ai_search_top_1":1}',
+    );
     expect(page.items.single.id, '7372484719360687401');
     expect(page.cursor, '20');
     expect(page.hasMore, isTrue);
+    expect(page.searchId, 'search-id-1');
+    expect(page.backtrace, 'backtrace-1');
 
     await api.searchVideos('猫咪', sortType: 2, publishTime: 7);
     final filtered = captured.lastWhere(
@@ -637,6 +652,53 @@ void main() {
     expect(filtered.url.queryParameters['sort_type'], '2');
     expect(filtered.url.queryParameters['publish_time'], '7');
     expect(filtered.url.queryParameters['is_filter_search'], '1');
+    expect(filtered.url.queryParameters['need_filter_settings'], '1');
+  });
+
+  test('搜索翻页带回 search_id 与 backtrace', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/general/search/single/') {
+        return _json({
+          'status_code': 0,
+          'data': [
+            {'aweme_info': _aweme()},
+          ],
+          'has_more': 0,
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    await api.searchVideos(
+      '猫咪',
+      cursor: '20',
+      searchId: 'search-id-2',
+      backtrace: 'backtrace-2',
+    );
+    final request = captured.lastWhere(
+      (request) => request.url.path == '/aweme/v1/web/general/search/single/',
+    );
+    expect(request.url.queryParameters['offset'], '20');
+    expect(request.url.queryParameters['search_id'], 'search-id-2');
+    expect(request.url.queryParameters['backtrace'], 'backtrace-2');
+    expect(request.url.queryParameters['need_filter_settings'], '0');
   });
 
   test('搜索遇到 2483 时提示登录 Cookie', () async {
@@ -671,7 +733,8 @@ void main() {
     );
   });
 
-  test('搜索主接口为空时回退到 search/item', () async {
+  test('搜索主接口为空时不再混打 search/item', () async {
+    final paths = <String>[];
     final client = MockClient((request) async {
       if (request.url.host == 'ttwid.bytedance.com') {
         return http.Response(
@@ -685,17 +748,9 @@ void main() {
       if (request.url.host == 'mcs.zijieapi.com') {
         return _json({'e': 0, 'web_id': 'webid-123'});
       }
+      paths.add(request.url.path);
       if (request.url.path == '/aweme/v1/web/general/search/single/') {
         return _json({'status_code': 0, 'data': []});
-      }
-      if (request.url.path == '/aweme/v1/web/search/item/') {
-        return _json({
-          'status_code': 0,
-          'data': [
-            {'type': 1, 'aweme_info': _aweme()},
-          ],
-          'has_more': 0,
-        });
       }
       return http.Response('{}', 404);
     });
@@ -704,7 +759,8 @@ void main() {
     api.setUserCookie('sessionid=user-session');
 
     final page = await api.searchVideos('猫咪');
-    expect(page.items.single.id, '7372484719360687401');
+    expect(page.items, isEmpty);
+    expect(paths, isNot(contains('/aweme/v1/web/search/item/')));
   });
 
   test('verify_check 会抛错并进入冷却', () async {
@@ -755,6 +811,80 @@ void main() {
       ),
     );
     expect(requests, attempts);
+  });
+
+  test('搜索空响应按风控处理并进入冷却', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return http.Response('', 200);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'VERIFY_CHECK',
+        ),
+      ),
+    );
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'SEARCH_COOLDOWN',
+        ),
+      ),
+    );
+  });
+
+  test('搜索 status_code 2154 按风控处理', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return _json({'status_code': 2154});
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=user-session');
+
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'VERIFY_CHECK',
+        ),
+      ),
+    );
   });
 
   test('匿名读取话题资料并解析热度', () async {

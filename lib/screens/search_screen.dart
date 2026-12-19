@@ -88,6 +88,10 @@ class _SearchScreenState extends State<SearchScreen> {
   int _publishTime = 0;
   SearchChannel _channel = SearchChannel.comprehensive;
 
+  /// 搜索翻页票据：服务端要求后续页原样带回 search_id / backtrace。
+  String _searchId = '';
+  String _searchBacktrace = '';
+
   /// 输入联想词；用 [Timer] 做防抖，避免每敲一个字都请求接口。
   List<SearchSuggestion> _suggests = const [];
   Timer? _suggestTimer;
@@ -169,6 +173,8 @@ class _SearchScreenState extends State<SearchScreen> {
       _query = query;
       _submitted = true;
       _suggests = const [];
+      _searchId = '';
+      _searchBacktrace = '';
     });
     unawaited(AppScope.of(context).rememberSearch(query));
   }
@@ -181,6 +187,8 @@ class _SearchScreenState extends State<SearchScreen> {
       _submitted = false;
       _suggests = const [];
       _channel = SearchChannel.comprehensive;
+      _searchId = '';
+      _searchBacktrace = '';
     });
   }
 
@@ -188,6 +196,8 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       _sortType = 0;
       _publishTime = 0;
+      _searchId = '';
+      _searchBacktrace = '';
     });
   }
 
@@ -197,9 +207,12 @@ class _SearchScreenState extends State<SearchScreen> {
     final theme = Theme.of(context);
     final showFilters =
         _submitted &&
-        controller.hasCookie &&
         (_channel == SearchChannel.comprehensive ||
             _channel == SearchChannel.video);
+    // 综合与视频搜索支持游客使用；用户和直播搜索仍需要登录 Cookie。
+    final needsLogin =
+        !controller.hasCookie &&
+        (_channel == SearchChannel.user || _channel == SearchChannel.live);
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 76,
@@ -222,24 +235,34 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         bottom: PreferredSize(
           preferredSize: Size.fromHeight(
-            _submitted && controller.hasCookie ? (showFilters ? 118 : 60) : 0,
+            _submitted ? (showFilters ? 118 : 60) : 0,
           ),
-          child: !_submitted || !controller.hasCookie
+          child: !_submitted
               ? const SizedBox.shrink()
               : Column(
                   children: [
                     _ChannelBar(
                       selected: _channel,
-                      onChanged: (value) => setState(() => _channel = value),
+                      onChanged: (value) => setState(() {
+                        _channel = value;
+                        _searchId = '';
+                        _searchBacktrace = '';
+                      }),
                     ),
                     if (showFilters)
                       _SearchFilterBar(
                         sortType: _sortType,
                         publishTime: _publishTime,
-                        onSortChanged: (value) =>
-                            setState(() => _sortType = value),
-                        onPublishTimeChanged: (value) =>
-                            setState(() => _publishTime = value),
+                        onSortChanged: (value) => setState(() {
+                          _sortType = value;
+                          _searchId = '';
+                          _searchBacktrace = '';
+                        }),
+                        onPublishTimeChanged: (value) => setState(() {
+                          _publishTime = value;
+                          _searchId = '';
+                          _searchBacktrace = '';
+                        }),
                         onReset: _filtersActive ? _resetFilters : null,
                       )
                     else
@@ -259,7 +282,7 @@ class _SearchScreenState extends State<SearchScreen> {
               onSearch: _runSearch,
               onClearHistory: () => unawaited(controller.clearSearchHistory()),
             )
-          : !controller.hasCookie
+          : needsLogin
           ? _LoginGate(query: _query)
           : _buildResults(controller, theme),
     );
@@ -271,15 +294,22 @@ class _SearchScreenState extends State<SearchScreen> {
       case SearchChannel.video:
         return RemotePostsView(
           key: ValueKey('$_query|$_channel|$_sortType|$_publishTime'),
-          loader: (controller, cursor) => controller.api.searchVideos(
-            _query,
-            cursor: cursor,
-            sortType: _sortType,
-            publishTime: _publishTime,
-            searchChannel: _channel == SearchChannel.video
-                ? 'aweme_video_web'
-                : 'aweme_general',
-          ),
+          loader: (controller, cursor) async {
+            final page = await controller.api.searchVideos(
+              _query,
+              cursor: cursor,
+              sortType: _sortType,
+              publishTime: _publishTime,
+              searchChannel: _channel == SearchChannel.video
+                  ? 'aweme_video_web'
+                  : 'aweme_general',
+              searchId: _searchId,
+              backtrace: _searchBacktrace,
+            );
+            _searchId = page.searchId;
+            _searchBacktrace = page.backtrace;
+            return page;
+          },
           emptyText: _filtersActive
               ? '没有找到“$_query”相关作品\n试试调整排序或发布时间，或换个关键词'
               : '没有找到“$_query”相关作品\n换个关键词试试',
