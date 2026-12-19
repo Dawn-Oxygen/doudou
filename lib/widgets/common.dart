@@ -7,6 +7,13 @@ import 'package:flutter/material.dart';
 class AppLogo extends StatelessWidget {
   const AppLogo({super.key, this.compact = false, this.light = false});
 
+  /// 与系统应用图标一致的背景色与前景色。
+  static const backgroundColor = Color(0xFFDAE2F9);
+  static const foregroundColor = Color(0xFF405F90);
+
+  /// 背景圆角占边长的比例，与各平台图标保持一致。
+  static const cornerRatio = 0.225;
+
   final bool compact;
   final bool light;
 
@@ -14,20 +21,21 @@ class AppLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final titleColor = light ? Colors.white : scheme.onSurface;
+    final size = compact ? 34.0 : 40.0;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: compact ? 34 : 40,
-          height: compact ? 34 : 40,
+          width: size,
+          height: size,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: const Color(0xFFDAE2F9),
-            borderRadius: BorderRadius.circular(12),
+            color: backgroundColor,
+            borderRadius: BorderRadius.circular(size * cornerRatio),
           ),
           child: CustomPaint(
-            size: Size.square(compact ? 34 : 40),
-            painter: const _MonogramD(color: Color(0xFF405F90)),
+            size: Size.square(size),
+            painter: const MonogramD(color: foregroundColor),
           ),
         ),
         if (!compact) ...[
@@ -47,8 +55,10 @@ class AppLogo extends StatelessWidget {
 }
 
 /// MD3 风格的单线 D 标志：统一笔画粗细、圆角端点。
-class _MonogramD extends CustomPainter {
-  const _MonogramD({required this.color});
+///
+/// 应用内标志和各平台静态图标必须共用这一套几何参数。
+class MonogramD extends CustomPainter {
+  const MonogramD({required this.color});
 
   final Color color;
 
@@ -91,7 +101,7 @@ class _MonogramD extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MonogramD oldDelegate) =>
+  bool shouldRepaint(covariant MonogramD oldDelegate) =>
       oldDelegate.color != color;
 }
 
