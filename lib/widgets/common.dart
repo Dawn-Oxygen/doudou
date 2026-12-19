@@ -4,6 +4,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../services/avatar_cache.dart';
+
 class AppLogo extends StatelessWidget {
   const AppLogo({super.key, this.compact = false, this.light = false});
 
@@ -172,6 +174,8 @@ class _NetworkAvatarState extends State<NetworkAvatar> {
               : CachedNetworkImage(
                   key: ValueKey('${widget.url}#$_attempt'),
                   imageUrl: _imageUrl,
+                  cacheManager: AvatarCache.instance,
+                  cacheKey: AvatarCache.keyFor(widget.url, attempt: _attempt),
                   fit: BoxFit.cover,
                   fadeInDuration: const Duration(milliseconds: 180),
                   // 原生端起 Referer 规避 CDN 热链校验；Web 端由浏览器直接加载。
