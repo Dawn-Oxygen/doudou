@@ -1,8 +1,110 @@
+import 'dart:convert';
+
+import 'package:doudou/models/im_models.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+List<int> _varint(int value) {
+  final out = <int>[];
+  var current = value;
+  do {
+    var byte = current & 0x7F;
+    current >>= 7;
+    if (current != 0) byte |= 0x80;
+    out.add(byte);
+  } while (current != 0);
+  return out;
+}
+
+List<int> _fieldInt(int field, int value) => [
+  ..._varint(field << 3),
+  ..._varint(value),
+];
+
+List<int> _fieldBytes(int field, List<int> data) => [
+  ..._varint((field << 3) | 2),
+  ..._varint(data.length),
+  ...data,
+];
+
+List<int> _fieldString(int field, String value) =>
+    _fieldBytes(field, utf8.encode(value));
+
+Map<int, List<Object>> _decode(List<int> data) {
+  final fields = <int, List<Object>>{};
+  var offset = 0;
+  int readVarint() {
+    var result = 0;
+    var shift = 0;
+    while (true) {
+      final byte = data[offset++];
+      result |= (byte & 0x7F) << shift;
+      if (byte & 0x80 == 0) return result;
+      shift += 7;
+    }
+  }
+
+  while (offset < data.length) {
+    final key = readVarint();
+    final field = key >> 3;
+    final wire = key & 7;
+    if (field <= 0) break;
+    if (wire == 0) {
+      fields.putIfAbsent(field, () => []).add(readVarint());
+    } else if (wire == 2) {
+      final length = readVarint();
+      fields
+          .putIfAbsent(field, () => [])
+          .add(data.sublist(offset, offset + length));
+      offset += length;
+    } else {
+      break;
+    }
+  }
+  return fields;
+}
+
+List<int> _sendResponse(int serverId) => [
+  ..._fieldInt(3, 0),
+  ..._fieldBytes(6, _fieldBytes(100, _fieldInt(1, serverId))),
+];
+
+List<int> _conversationCore({
+  required String id,
+  required int shortId,
+  required int type,
+  required String ticket,
+}) => [
+  ..._fieldString(1, id),
+  ..._fieldInt(2, shortId),
+  ..._fieldInt(3, type),
+  ..._fieldString(4, ticket),
+];
+
+List<int> _initResponse({required List<List<int>> cores}) {
+  final inner = <int>[];
+  for (final core in cores) {
+    final entry = _fieldBytes(1, core);
+    inner.addAll(_fieldBytes(1, entry));
+  }
+  return [..._fieldInt(3, 0), ..._fieldBytes(6, _fieldBytes(2043, inner))];
+}
+
+List<int> _sentMessagePayload(http.Request request) {
+  final top = _decode(request.bodyBytes);
+  final wrapper = _decode(top[8]!.first as List<int>);
+  return wrapper[100]!.first as List<int>;
+}
+
+ImConversation _conversation({String ticket = 'ticket-1'}) => ImConversation(
+  id: '0:1:111:222',
+  shortId: BigInt.from(99),
+  type: 1,
+  ticket: ticket,
+);
 
 void main() {
   test('会话列表请求使用 get_message_by_init 路由', () async {
@@ -25,5 +127,131 @@ void main() {
     expect(request.url.host, 'imapi.douyin.com');
     expect(request.url.path, '/v1/message/get_message_by_init');
     expect(request.headers['Cookie'], contains('sessionid=abc'));
+  });
+
+  test('发送文字私信使用会话票据并解析服务端消息 ID', () async {
+    late http.Request sent;
+    final client = MockClient((request) async {
+      sent = request;
+      return http.Response.bytes(_sendResponse(987654321), 200);
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+
+    final id = await im.sendText('你好', _conversation());
+    expect(id, BigInt.from(987654321));
+    expect(sent.url.path, '/v1/message/send');
+
+    final message = _decode(_sentMessagePayload(sent));
+    expect(utf8.decode(message[1]!.first as List<int>), '0:1:111:222');
+    expect(message[2]!.first, 1);
+    expect(message[3]!.first, 99);
+    expect(message[6]!.first, 7);
+    expect(utf8.decode(message[7]!.first as List<int>), 'ticket-1');
+    final content = jsonDecode(
+      utf8.decode(message[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
+    expect(content['aweType'], 700);
+    expect(content['text'], '你好');
+    final clientId = utf8.decode(message[8]!.first as List<int>);
+    expect(clientId, isNotEmpty);
+    final ext = <String, String>{};
+    for (final raw in message[5] ?? const <Object>[]) {
+      final pair = _decode(raw as List<int>);
+      ext[utf8.decode(pair[1]!.first as List<int>)] = utf8.decode(
+        pair[2]!.first as List<int>,
+      );
+    }
+    expect(ext['s:client_message_id'], clientId);
+    expect(ext['s:mentioned_users'], '');
+    expect(ext.containsKey('s:stime'), isTrue);
+  });
+
+  test('票据缺失时从初始化接口补取后再发送', () async {
+    final paths = <String>[];
+    late http.Request sendRequest;
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      switch (request.url.path) {
+        case '/v2/conversation/get_info_list':
+          return http.Response('', 500);
+        case '/v1/message/get_message_by_init':
+          return http.Response.bytes(
+            _initResponse(
+              cores: [
+                _conversationCore(
+                  id: '0:1:111:222',
+                  shortId: 99,
+                  type: 1,
+                  ticket: 'fresh-ticket',
+                ),
+              ],
+            ),
+            200,
+          );
+        case '/v1/message/send':
+          sendRequest = request;
+          return http.Response.bytes(_sendResponse(555), 200);
+        default:
+          return http.Response('', 404);
+      }
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+
+    final id = await im.sendText('hi', _conversation(ticket: ''));
+    expect(id, BigInt.from(555));
+    expect(paths, [
+      '/v2/conversation/get_info_list',
+      '/v1/message/get_message_by_init',
+      '/v1/message/send',
+    ]);
+    final message = _decode(_sentMessagePayload(sendRequest));
+    expect(utf8.decode(message[7]!.first as List<int>), 'fresh-ticket');
+  });
+
+  test('回执缺少消息 ID 时回读聊天记录确认发送结果', () async {
+    var clientId = '';
+    final client = MockClient((request) async {
+      switch (request.url.path) {
+        case '/v1/message/send':
+          clientId = utf8.decode(
+            _decode(_sentMessagePayload(request))[8]!.first as List<int>,
+          );
+          return http.Response.bytes([..._fieldInt(3, 0)], 200);
+        case '/v1/message/get_by_conversation':
+          final message = [
+            ..._fieldInt(3, 777),
+            ..._fieldInt(6, 7),
+            ..._fieldInt(7, 111),
+            ..._fieldString(
+              8,
+              jsonEncode({'aweType': 700, 'type': 0, 'text': 'hi'}),
+            ),
+            ..._fieldBytes(9, [
+              ..._fieldString(1, 's:client_message_id'),
+              ..._fieldString(2, clientId),
+            ]),
+            ..._fieldInt(10, DateTime.now().millisecondsSinceEpoch),
+          ];
+          return http.Response.bytes([
+            ..._fieldInt(3, 0),
+            ..._fieldBytes(6, _fieldBytes(301, _fieldBytes(1, message))),
+          ], 200);
+        default:
+          return http.Response('', 404);
+      }
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+
+    final id = await im.sendText('hi', _conversation());
+    expect(id, BigInt.from(777));
   });
 }

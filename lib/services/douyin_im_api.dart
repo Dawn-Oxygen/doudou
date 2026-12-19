@@ -197,7 +197,25 @@ class DouyinImApi {
   }
 
   /// 拉取会话列表。`maxPages` 用于限制首屏耗时。
-  Future<List<ImConversation>> loadConversations({int maxPages = 8}) async {
+  Future<List<ImConversation>> loadConversations({int maxPages = 8}) =>
+      _loadConversations(maxPages: maxPages);
+
+  /// 按会话 id 查找单个会话。
+  ///
+  /// 发送票据可能过期或缺失，参考 douyin-spark 的做法，
+  /// 可以从初始化接口重新找到会话并取回票据。
+  Future<ImConversation?> conversationById(
+    String id, {
+    int maxPages = 8,
+  }) async {
+    final list = await _loadConversations(maxPages: maxPages, onlyId: id);
+    return list.isEmpty ? null : list.first;
+  }
+
+  Future<List<ImConversation>> _loadConversations({
+    required int maxPages,
+    String? onlyId,
+  }) async {
     _ensureLogin();
     final result = <ImConversation>[];
     final seen = <String>{};
@@ -230,12 +248,17 @@ class DouyinImApi {
         if (conversation.type == 1) {
           conversation = conversation.withResolvedPeer(selfUid);
         }
+        if (onlyId != null) {
+          if (conversation.id == onlyId) return [conversation];
+          continue;
+        }
         result.add(conversation);
       }
       final more = body.intOf(2) ?? 0;
       cursor = body.bigOf(3) ?? BigInt.zero;
       if (more == 0 || cursor == BigInt.zero) break;
     }
+    if (onlyId != null) return const [];
     result.sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       final left = a.lastMessage?.createdMs ?? 0;
@@ -294,6 +317,10 @@ class DouyinImApi {
   /// 发送一条文字私信。返回服务端消息 ID；无法确认时抛出异常。
   Future<BigInt> sendText(String text, ImConversation conversation) async {
     _ensureLogin();
+    // 参考 douyin-spark：发送依赖会话票据，票据缺失或过期时先补取。
+    final target = conversation.ticket.isEmpty
+        ? await _conversationWithTicket(conversation)
+        : conversation;
     final content = jsonEncode({
       'aweType': 700,
       'type': 0,
@@ -304,9 +331,9 @@ class DouyinImApi {
     final now = DateTime.now();
     final stime = now.millisecondsSinceEpoch.toString();
     final message = _PbWriter()
-      ..fieldString(1, conversation.id)
-      ..fieldInt(2, conversation.type)
-      ..fieldBigInt(3, conversation.shortId)
+      ..fieldString(1, target.id)
+      ..fieldInt(2, target.type)
+      ..fieldBigInt(3, target.shortId)
       ..fieldString(4, content);
     void ext(String key, String value) {
       final writer = _PbWriter()
@@ -321,25 +348,77 @@ class DouyinImApi {
     ext('s:stime', stime);
     message
       ..fieldInt(6, 7)
-      ..fieldString(7, conversation.ticket)
+      ..fieldString(7, target.ticket)
       ..fieldString(8, clientId);
 
     final body = await _call(_sendCmd, message.takeBytes());
     final status = body.intOf(3) ?? 0;
-    final message2 = body.subOf(6)?.subOf(_sendCmd);
     if (status != 0) {
-      final message = body.stringOf(4) ?? '';
-      if (message.toLowerCase().contains('session')) {
+      final error = body.stringOf(4) ?? '';
+      if (error.toLowerCase().contains('session')) {
         throw const DouyinImException('SESSION_EXPIRED', '登录会话已失效，请重新登录');
       }
       throw DouyinImException(
         'SEND_$status',
-        message.isEmpty ? '抖音拒绝了这条私信' : message,
+        error.isEmpty ? '抖音拒绝了这条私信' : error,
       );
     }
-    final serverId = message2?.bigOf(1) ?? BigInt.zero;
+    // _call 已经把响应拆到命令体，服务端消息 ID 就是字段 1。
+    final serverId = body.bigOf(1) ?? BigInt.zero;
     if (serverId > BigInt.zero) return serverId;
+    // 回执可能缺少消息 ID：回读会话确认，避免把已经送达的消息当成失败。
+    final confirmed = await _findSentMessage(target, clientId);
+    if (confirmed > BigInt.zero) return confirmed;
     throw const DouyinImException('UNCONFIRMED', '发送结果未确认，请刷新聊天记录确认后再重试');
+  }
+
+  /// 先刷新会话详情，失败后再从初始化列表补取票据。
+  Future<ImConversation> _conversationWithTicket(
+    ImConversation conversation,
+  ) async {
+    try {
+      final fresh = await refresh(conversation);
+      if (fresh.ticket.isNotEmpty) {
+        return fresh.copyWith(
+          lastMessage: conversation.lastMessage,
+          remark: conversation.remark,
+          peerSecUid: conversation.peerSecUid,
+        );
+      }
+    } catch (_) {
+      // 会话详情不可用时继续走初始化列表兜底。
+    }
+    try {
+      final found = await conversationById(conversation.id, maxPages: 20);
+      if (found != null && found.ticket.isNotEmpty) {
+        return found.copyWith(
+          lastMessage: conversation.lastMessage,
+          remark: conversation.remark,
+          peerSecUid: conversation.peerSecUid,
+        );
+      }
+    } catch (_) {
+      // 统一在下方给出可操作的提示。
+    }
+    throw const DouyinImException('TICKET', '没有拿到发送票据，请先在抖音 App 里打开这个会话再试');
+  }
+
+  /// 回读最近消息，按 client_message_id 找到刚发出的那条。
+  Future<BigInt> _findSentMessage(
+    ImConversation conversation,
+    String clientId,
+  ) async {
+    try {
+      final page = await loadMessages(conversation, limit: 20);
+      for (final message in page.messages) {
+        if (message.clientId == clientId && message.serverId > BigInt.zero) {
+          return message.serverId;
+        }
+      }
+    } catch (_) {
+      // 回读失败时保持未确认状态。
+    }
+    return BigInt.zero;
   }
 
   Future<_PbFields> _call(int cmd, Uint8List payload) async {
@@ -493,6 +572,7 @@ class DouyinImApi {
   ImMessage? _parseMessage(Uint8List raw) {
     final fields = _decodeFields(raw);
     if (fields == null) return null;
+    final ext = _mapOf(fields.valuesOf(9));
     return ImMessage(
       serverId: fields.bigOf(3) ?? BigInt.zero,
       index: fields.bigOf(4) ?? BigInt.zero,
@@ -502,7 +582,8 @@ class DouyinImApi {
       createdMs: fields.intOf(10) ?? 0,
       status: fields.intOf(12) ?? 0,
       secSender: fields.stringOf(14) ?? '',
-      ext: _mapOf(fields.valuesOf(9)),
+      clientId: ext['s:client_message_id'] ?? '',
+      ext: ext,
     );
   }
 

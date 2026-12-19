@@ -285,9 +285,17 @@ class _ImChatScreenState extends State<ImChatScreen> {
     });
     _scrollToLatest();
     try {
-      final fresh = await controller.im.refresh(_conversation);
-      _conversation = fresh;
-      final serverId = await controller.im.sendText(text, fresh);
+      try {
+        final fresh = await controller.im.refresh(_conversation);
+        _conversation = fresh.copyWith(
+          lastMessage: _conversation.lastMessage,
+          remark: _conversation.remark,
+          peerSecUid: _conversation.peerSecUid,
+        );
+      } catch (_) {
+        // 刷新票据失败不阻断发送：sendText 会从初始化接口补取票据。
+      }
+      final serverId = await controller.im.sendText(text, _conversation);
       if (!mounted) return;
       final index = _messages.indexWhere(
         (message) => message.clientId == clientId,

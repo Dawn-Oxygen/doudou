@@ -29,10 +29,17 @@ class _ChatIm extends DouyinImApi {
 
   final bool latestFirst;
   final calls = <BigInt>[];
+  final sent = <String>[];
 
   @override
   Future<ImConversation> refresh(ImConversation conversation) async =>
       conversation;
+
+  @override
+  Future<BigInt> sendText(String text, ImConversation conversation) async {
+    sent.add(text);
+    return BigInt.from(999);
+  }
 
   @override
   Future<ImMessagePage> loadMessages(
@@ -115,6 +122,30 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('聊天页发送文字私信后显示在会话里', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await _pumpChat(tester, controller, _conversation());
+    await tester.enterText(find.byType(TextField), '你好呀');
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    expect(im.sent, ['你好呀']);
+    expect(find.text('你好呀'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
