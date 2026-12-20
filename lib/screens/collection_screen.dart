@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/collection_folder.dart';
 import '../models/video_post.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
@@ -138,7 +139,7 @@ class CollectionScreen extends StatelessWidget {
                   child: Row(
                     children: [
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                         child: SizedBox(
                           width: 64,
                           height: 64,
@@ -319,7 +320,7 @@ class _FolderPostsScreen extends StatelessWidget {
           children: [
             ListTile(
               leading: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                 child: SizedBox(
                   width: 46,
                   height: 46,

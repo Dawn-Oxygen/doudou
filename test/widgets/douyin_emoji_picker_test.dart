@@ -1,4 +1,5 @@
 import 'package:doudou/models/danmaku.dart';
+import 'package:doudou/models/im_models.dart';
 import 'package:doudou/widgets/douyin_emoji_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -101,5 +102,54 @@ void main() {
     );
 
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('动态表情默认成组展示，点按直接回调动态表情', (tester) async {
+    DouyinDynamicEmoji? selectedDynamic;
+    DouyinEmoji? selectedEmoji;
+    const dynamic = DouyinDynamicEmoji(
+      displayName: '续火花',
+      staticUrl: 'https://example.com/xuhuohua.png',
+      animateUrl: 'https://example.com/xuhuohua.webp',
+      width: 100,
+      height: 100,
+      resourceType: 4,
+      version: 2,
+      bizType: 1,
+      lightInteraction: '续火花',
+    );
+    await tester.pumpWidget(
+      _host(
+        DouyinEmojiPanel(
+          emojis: const [
+            DouyinEmoji(name: '[赞]', url: 'https://example.com/zan.png'),
+            DouyinEmoji(name: '[捂脸]', url: 'https://example.com/wulian.png'),
+          ],
+          dynamicEmojis: const [dynamic],
+          error: null,
+          onSelected: (emoji) => selectedEmoji = emoji,
+          onDynamicSelected: (emoji) => selectedDynamic = emoji,
+          onRetry: () {},
+        ),
+      ),
+    );
+
+    expect(find.byType(ChoiceChip), findsNWidgets(3));
+    expect(find.byTooltip('续火花'), findsOneWidget);
+    expect(find.byTooltip('[赞]'), findsNothing);
+    expect(find.byTooltip('[捂脸]'), findsNothing);
+
+    await tester.tap(find.byTooltip('续火花'));
+    expect(selectedDynamic?.displayName, '续火花');
+    expect(selectedEmoji, isNull);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('续火花'), findsOneWidget);
+    expect(find.byTooltip('[赞]'), findsOneWidget);
+    expect(find.byTooltip('[捂脸]'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('[赞]'));
+    expect(selectedEmoji?.name, '[赞]');
   });
 }

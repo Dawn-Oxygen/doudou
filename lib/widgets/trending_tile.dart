@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/video_post.dart';
+import '../theme/app_theme.dart';
 
 String trendingWordOf(Map<String, dynamic> item) {
   return [item['word'], item['title'], item['sentence'], item['name']]
@@ -47,8 +48,8 @@ class TrendingTile extends StatelessWidget {
               decoration: BoxDecoration(
                 color: index < 3
                     ? [colors.primary, colors.tertiary, colors.secondary][index]
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
+                    : AppTheme.transparent,
+                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
               ),
               child: Text(
                 '${index + 1}',
@@ -66,7 +67,7 @@ class TrendingTile extends StatelessWidget {
             ),
             const SizedBox(width: 10),
             ClipRRect(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
               child: SizedBox(
                 width: 44,
                 height: 44,

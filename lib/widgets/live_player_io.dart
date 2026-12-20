@@ -206,7 +206,7 @@ class _LivePlayerState extends State<LivePlayer> {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Colors.transparent, AppTheme.overlayScrim],
+                      colors: [AppTheme.transparent, AppTheme.overlayScrim],
                     ),
                   ),
                   child: Row(

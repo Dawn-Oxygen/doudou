@@ -170,7 +170,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                       height: 1.4,
                                       shadows: const [
                                         Shadow(
-                                          color: Colors.black54,
+                                          color: AppTheme.overlayScrim,
                                           blurRadius: 3,
                                         ),
                                       ],

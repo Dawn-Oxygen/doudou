@@ -329,7 +329,7 @@ class _LoginSheetState extends State<LoginSheet> {
                                   ),
                           )
                         : ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
                             child: Image.memory(
                               qr.imageBytes,
                               fit: BoxFit.contain,

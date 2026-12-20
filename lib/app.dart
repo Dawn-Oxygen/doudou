@@ -213,9 +213,9 @@ class _BottomNavigation extends StatelessWidget {
         navigationBarTheme: theme.navigationBarTheme.copyWith(
           height: 80,
           backgroundColor: isHome
-              ? AppTheme.darkSurface.withValues(alpha: .92)
+              ? AppTheme.darkSurface
               : theme.colorScheme.surfaceContainer,
-          surfaceTintColor: Colors.transparent,
+          surfaceTintColor: AppTheme.transparent,
           elevation: 0,
         ),
       ),

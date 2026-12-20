@@ -14,7 +14,11 @@ import '../widgets/common.dart';
 import '../widgets/douyin_emoji_picker.dart';
 import '../widgets/douyin_emoji_text.dart';
 import '../widgets/ui_kit.dart';
+import 'author_screen.dart';
 import 'video_feed_screen.dart';
+
+Future<List<T>?> _ignoreEmojiError<T>(Future<List<T>> future) =>
+    future.then<List<T>?>((value) => value, onError: (_) => null);
 
 Future<void> showImChatScreen(
   BuildContext context,
@@ -51,6 +55,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
   String? _error;
   bool _emojiOpen = false;
   List<DouyinEmoji> _emojis = const [];
+  List<DouyinDynamicEmoji> _dynamicEmojis = const [];
   Map<String, String> _emojiUrls = const {};
   String? _emojiError;
   bool _emojiLoading = false;
@@ -86,19 +91,32 @@ class _ImChatScreenState extends State<ImChatScreen> {
 
   Future<void> _loadEmojis({bool force = false}) async {
     if (_emojiLoading) return;
-    if (_emojis.isNotEmpty && !force) return;
+    if (_emojis.isNotEmpty && _dynamicEmojis.isNotEmpty && !force) return;
     _emojiLoading = true;
     try {
-      final emojis = await AppScope.of(context).api.fetchEmojis(force: force);
+      final api = AppScope.of(context).api;
+      final emojiFuture = _ignoreEmojiError(api.fetchEmojis(force: force));
+      final dynamicFuture = _ignoreEmojiError(
+        api.fetchDynamicEmojis(force: force),
+      );
+      final emojis = await emojiFuture;
+      final dynamicEmojis = await dynamicFuture;
       if (!mounted) return;
       setState(() {
-        _emojis = emojis;
-        _emojiUrls = {for (final emoji in emojis) emoji.name: emoji.url};
-        _emojiError = emojis.isEmpty ? '暂时无法加载官方表情' : null;
+        if (emojis != null && emojis.isNotEmpty) _emojis = emojis;
+        if (dynamicEmojis != null && dynamicEmojis.isNotEmpty) {
+          _dynamicEmojis = dynamicEmojis;
+        }
+        _emojiUrls = {for (final emoji in _emojis) emoji.name: emoji.url};
+        final empty = _emojis.isEmpty && _dynamicEmojis.isEmpty;
+        if (empty) {
+          _emojiError = emojis == null && dynamicEmojis == null
+              ? '官方表情加载失败'
+              : '暂时无法加载官方表情';
+        } else {
+          _emojiError = null;
+        }
       });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _emojiError = '官方表情加载失败');
     } finally {
       _emojiLoading = false;
     }
@@ -109,7 +127,9 @@ class _ImChatScreenState extends State<ImChatScreen> {
     setState(() => _emojiOpen = opening);
     if (opening) {
       _focus.unfocus();
-      if (_emojis.isEmpty) unawaited(_loadEmojis(force: true));
+      if (_emojis.isEmpty && _dynamicEmojis.isEmpty) {
+        unawaited(_loadEmojis(force: true));
+      }
     } else {
       _focus.requestFocus();
     }
@@ -262,25 +282,51 @@ class _ImChatScreenState extends State<ImChatScreen> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
-    final controller = AppScope.of(context);
-    final clientId = 'local_${DateTime.now().microsecondsSinceEpoch}';
-    final optimistic = ImMessage(
-      serverId: BigInt.zero,
+    setState(() {
+      _input.clear();
+      _emojiOpen = false;
+    });
+    await _sendMessage(
       type: 7,
-      sender: controller.im.myUid,
-      createdMs: DateTime.now().millisecondsSinceEpoch,
-      content: jsonEncode({
+      content: {
         'aweType': 700,
         'type': 0,
         'richTextInfos': <Object>[],
         'text': text,
-      }),
+      },
+      send: (controller) => controller.im.sendText(text, _conversation),
+    );
+  }
+
+  /// 动态表情（续火花等）不是文字，点按后直接以表情消息发送。
+  Future<void> _sendDynamicEmoji(DouyinDynamicEmoji emoji) async {
+    if (_sending) return;
+    await _sendMessage(
+      type: 5,
+      content: emoji.toMessageContent(),
+      send: (controller) =>
+          controller.im.sendDynamicEmoji(emoji, _conversation),
+    );
+  }
+
+  Future<void> _sendMessage({
+    required int type,
+    required Map<String, Object?> content,
+    required Future<BigInt> Function(AppController controller) send,
+  }) async {
+    final controller = AppScope.of(context);
+    final clientId = 'local_${DateTime.now().microsecondsSinceEpoch}';
+    final optimistic = ImMessage(
+      serverId: BigInt.zero,
+      type: type,
+      sender: controller.im.myUid,
+      createdMs: DateTime.now().millisecondsSinceEpoch,
+      content: jsonEncode(content),
       clientId: clientId,
     );
     setState(() {
       _sending = true;
       _messages.insert(0, optimistic);
-      _input.clear();
       _emojiOpen = false;
     });
     _scrollToLatest();
@@ -293,9 +339,9 @@ class _ImChatScreenState extends State<ImChatScreen> {
           peerSecUid: _conversation.peerSecUid,
         );
       } catch (_) {
-        // 刷新票据失败不阻断发送：sendText 会从初始化接口补取票据。
+        // 刷新票据失败不阻断发送：发送接口会从初始化接口补取票据。
       }
-      final serverId = await controller.im.sendText(text, _conversation);
+      final serverId = await send(controller);
       if (!mounted) return;
       final index = _messages.indexWhere(
         (message) => message.clientId == clientId,
@@ -354,39 +400,30 @@ class _ImChatScreenState extends State<ImChatScreen> {
     return _conversation.avatar;
   }
 
+  /// 单聊里点顶栏头像/昵称进入对方抖音主页；群聊暂不支持。
+  void _openPeerProfile() {
+    if (_conversation.isGroup) return;
+    final secUid = _conversation.peerSecUid;
+    if (secUid.isEmpty) return;
+    final peer =
+        _peer ??
+        VideoAuthor(
+          id: secUid,
+          nickname: _title,
+          avatarUrl: _avatar,
+          webUrl: 'https://www.douyin.com/user/$secUid',
+        );
+    if (peer.id.isEmpty) return;
+    showAuthorScreen(context, peer);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
-        title: Row(
-          children: [
-            NetworkAvatar(url: _avatar, size: 36),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  Text(
-                    _conversation.isGroup
-                        ? '群聊 · ${_conversation.participants.length} 人'
-                        : '抖音私信',
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: colors.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+        title: _buildChatHeader(colors),
         actions: [
           IconButton(
             onPressed: _loading ? null : _load,
@@ -401,6 +438,53 @@ class _ImChatScreenState extends State<ImChatScreen> {
           const Divider(height: 1),
           _buildComposer(colors),
         ],
+      ),
+    );
+  }
+
+  Widget _buildChatHeader(ColorScheme colors) {
+    final canOpenProfile =
+        !_conversation.isGroup && _conversation.peerSecUid.isNotEmpty;
+    final header = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          NetworkAvatar(url: _avatar, size: 36),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Text(
+                  _conversation.isGroup
+                      ? '群聊 · ${_conversation.participants.length} 人'
+                      : canOpenProfile
+                      ? '抖音私信 · 点按查看主页'
+                      : '抖音私信',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!canOpenProfile) return header;
+    return Tooltip(
+      message: '查看对方主页',
+      child: InkWell(
+        onTap: _openPeerProfile,
+        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+        child: header,
       ),
     );
   }
@@ -494,8 +578,10 @@ class _ImChatScreenState extends State<ImChatScreen> {
             if (_emojiOpen)
               DouyinEmojiPanel(
                 emojis: _emojis,
+                dynamicEmojis: _dynamicEmojis,
                 error: _emojiError,
                 onSelected: _insertEmoji,
+                onDynamicSelected: _sendDynamicEmoji,
                 onRetry: _retryEmojis,
               ),
             Row(
@@ -532,18 +618,11 @@ class _ImChatScreenState extends State<ImChatScreen> {
                 IconButton.filled(
                   onPressed: _sending ? null : _send,
                   tooltip: '发送',
-                  style: IconButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    disabledForegroundColor: Colors.white70,
-                  ),
                   icon: _sending
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.send_rounded),
                 ),
@@ -636,7 +715,7 @@ class _MessageBubble extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: colors.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(AppTheme.radiusPill),
             ),
             child: Text(
               body.text,
@@ -719,7 +798,7 @@ class _MessageBubble extends StatelessWidget {
       ),
       ImUnsupportedBody() => Text(
         '[暂不支持的消息]',
-        style: TextStyle(color: textColor.withValues(alpha: .7)),
+        style: TextStyle(color: textColor),
       ),
       _ => Text('[消息]', style: TextStyle(color: textColor)),
     };

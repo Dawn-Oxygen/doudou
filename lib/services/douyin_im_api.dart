@@ -315,18 +315,37 @@ class DouyinImApi {
   }
 
   /// 发送一条文字私信。返回服务端消息 ID；无法确认时抛出异常。
-  Future<BigInt> sendText(String text, ImConversation conversation) async {
-    _ensureLogin();
-    // 参考 douyin-spark：发送依赖会话票据，票据缺失或过期时先补取。
-    final target = conversation.ticket.isEmpty
-        ? await _conversationWithTicket(conversation)
-        : conversation;
+  Future<BigInt> sendText(String text, ImConversation conversation) {
     final content = jsonEncode({
       'aweType': 700,
       'type': 0,
       'richTextInfos': <Object>[],
       'text': text,
     });
+    return _sendContent(content, conversation, msgType: 7);
+  }
+
+  /// 发送一条互动/动态表情私信（续火花、比心、摇骰子等）。
+  ///
+  /// 与文字不同，动态表情使用消息类型 5，正文是带资源信息的 `aweType=507` JSON。
+  Future<BigInt> sendDynamicEmoji(
+    DouyinDynamicEmoji emoji,
+    ImConversation conversation,
+  ) {
+    final content = jsonEncode(emoji.toMessageContent());
+    return _sendContent(content, conversation, msgType: 5);
+  }
+
+  Future<BigInt> _sendContent(
+    String content,
+    ImConversation conversation, {
+    required int msgType,
+  }) async {
+    _ensureLogin();
+    // 参考 douyin-spark：发送依赖会话票据，票据缺失或过期时先补取。
+    final target = conversation.ticket.isEmpty
+        ? await _conversationWithTicket(conversation)
+        : conversation;
     final clientId = _uuid();
     final now = DateTime.now();
     final stime = now.millisecondsSinceEpoch.toString();
@@ -347,7 +366,7 @@ class DouyinImApi {
     ext('s:client_message_id', clientId);
     ext('s:stime', stime);
     message
-      ..fieldInt(6, 7)
+      ..fieldInt(6, msgType)
       ..fieldString(7, target.ticket)
       ..fieldString(8, clientId);
 

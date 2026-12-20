@@ -348,14 +348,24 @@ class AppController extends ChangeNotifier {
     try {
       await api.likePost(post.id, liked);
       return true;
-    } on DouyinApiException {
-      return false;
     } catch (_) {
+      // 写接口被风控或未确认时回滚，避免本地显示已点赞而服务端没有生效。
+      if (liked) {
+        _liked.remove(post.id);
+        _likedSnapshots.remove(post.id);
+      } else {
+        _liked.add(post.id);
+        _likedSnapshots[post.id] = post;
+      }
+      notifyListeners();
+      await _persistSet('liked_posts', _liked);
+      await _persistPosts('liked_snapshots', _likedSnapshots.values);
       return false;
     }
   }
 
   Future<bool> toggleSave(VideoPost post) async {
+    final previousFolders = List<CollectionFolder>.of(_folders);
     final removed = !_toggle(_saved, post.id);
     if (!removed) {
       _savedSnapshots[post.id] = post;
@@ -377,9 +387,21 @@ class AppController extends ChangeNotifier {
     try {
       await api.collectPost(post.id, !removed);
       return true;
-    } on DouyinApiException {
-      return false;
     } catch (_) {
+      if (removed) {
+        _saved.add(post.id);
+        _savedSnapshots[post.id] = post;
+        _folders
+          ..clear()
+          ..addAll(previousFolders);
+      } else {
+        _saved.remove(post.id);
+        _savedSnapshots.remove(post.id);
+      }
+      notifyListeners();
+      await _persistSet('saved_posts', _saved);
+      await _persistPosts('saved_snapshots', _savedSnapshots.values);
+      await _persistFolders();
       return false;
     }
   }
@@ -531,9 +553,15 @@ class AppController extends ChangeNotifier {
     try {
       await api.followAuthor('', authorId, following);
       return true;
-    } on DouyinApiException {
-      return false;
     } catch (_) {
+      // 服务端未确认时回滚本地状态，避免刷新后关注按钮与实际不一致。
+      if (following) {
+        _following.remove(authorId);
+      } else {
+        _following.add(authorId);
+      }
+      await _persistSet('following_authors', _following);
+      notifyListeners();
       return false;
     }
   }

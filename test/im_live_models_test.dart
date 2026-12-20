@@ -178,6 +178,27 @@ void main() {
       expect((special.body as ImStickerBody).url, contains('xuhuohua.webp'));
     });
 
+    test('动态表情内容直接解析为表情图片', () {
+      const emoji = DouyinDynamicEmoji(
+        displayName: '续火花',
+        staticUrl: 'https://example.com/xuhuohua.png',
+        staticType: 'png',
+        width: 100,
+        height: 100,
+        resourceType: 4,
+        version: 2,
+        bizType: 1,
+        lightInteraction: '续火花',
+      );
+      final item = message(type: 5, content: emoji.toMessageContent());
+      expect(item.body, isA<ImStickerBody>());
+      final sticker = item.body as ImStickerBody;
+      expect(sticker.url, 'https://example.com/xuhuohua.png');
+      expect(sticker.width, 100);
+      expect(sticker.height, 100);
+      expect(item.preview, '[表情]');
+    });
+
     test('消息按会话内序号倒序合并并去重', () {
       ImMessage item(int index, {int? serverId, int createdMs = 0}) =>
           ImMessage(

@@ -198,7 +198,7 @@ class EmptyState extends StatelessWidget {
                 width: compact ? 60 : 76,
                 height: compact ? 60 : 76,
                 decoration: BoxDecoration(
-                  color: colors.primaryContainer.withValues(alpha: .55),
+                  color: colors.primaryContainer,
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
@@ -382,7 +382,7 @@ class IconPill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
         color: background ?? colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -392,7 +392,7 @@ class IconPill extends StatelessWidget {
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: foreground, fontWeight: FontWeight.w600),
+                ?.copyWith(color: foreground, fontWeight: FontWeight.w500),
           ),
         ],
       ),
@@ -416,7 +416,7 @@ class CountBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
         color: colors.error,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       ),
       child: Text(
         count > max ? '$max+' : '$count',
@@ -434,7 +434,7 @@ class CoverBadge extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
-    this.color = Colors.white,
+    this.color = AppTheme.onOverlay,
   });
 
   final IconData icon;
@@ -446,7 +446,7 @@ class CoverBadge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: .6),
+        color: AppTheme.overlayScrim,
         borderRadius: BorderRadius.circular(AppTheme.radiusXSmall),
       ),
       child: Row(

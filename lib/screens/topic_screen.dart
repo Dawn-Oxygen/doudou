@@ -149,11 +149,7 @@ class _TopicHeaderState extends State<_TopicHeader> {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppTheme.radiusXLarge),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.primaryContainer, colors.surfaceContainerHigh],
-        ),
+        color: colors.primaryContainer,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -166,11 +162,7 @@ class _TopicHeaderState extends State<_TopicHeader> {
                 height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [colors.primary, colors.tertiary],
-                  ),
+                  color: colors.primary,
                 ),
                 child: Icon(
                   Icons.tag_rounded,
@@ -196,7 +188,7 @@ class _TopicHeaderState extends State<_TopicHeader> {
                           ? '正在读取话题资料…'
                           : (topic == null ? '话题资料暂不可用' : '抖音话题 · 公开资料'),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onPrimaryContainer.withValues(alpha: .7),
+                        color: colors.onPrimaryContainer,
                       ),
                     ),
                   ],
@@ -222,7 +214,7 @@ class _TopicHeaderState extends State<_TopicHeader> {
               maxLines: _expanded ? null : 3,
               overflow: _expanded ? null : TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(height: 1.55, color: colors.onSurface),
+                  ?.copyWith(height: 1.55, color: colors.onPrimaryContainer),
             ),
             if (description.length > 60)
               Align(
@@ -310,8 +302,8 @@ class _Pill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: colors.surface.withValues(alpha: .62),
-        borderRadius: BorderRadius.circular(999),
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

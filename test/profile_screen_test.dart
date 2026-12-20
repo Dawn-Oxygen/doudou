@@ -203,7 +203,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('抖抖主理人'), findsOneWidget);
+    expect(find.text('抖抖主理人'), findsWidgets);
     expect(find.text('抖音号：doudou_owner'), findsOneWidget);
     expect(find.text('记录值得停留的瞬间'), findsOneWidget);
     expect(find.text('36'), findsOneWidget);
@@ -214,10 +214,11 @@ void main() {
     expect(find.text('导入作品'), findsNothing);
     expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ActionChip, '我的抖音作品'));
-    await tester.pumpAndSettle();
+    // 作品标签只展示账号自己发布的远端作品，不再展示本地推荐流。
+    expect(find.text('推荐流与导入作品会显示在这里'), findsNothing);
     expect(find.byType(PostGridCard), findsOneWidget);
     expect(find.text('1 条'), findsOneWidget);
+    expect(find.textContaining('账号作品'), findsOneWidget);
   });
 
   testWidgets('收藏 Tab 可新建收藏夹并筛选', (tester) async {

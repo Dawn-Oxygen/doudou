@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:doudou/models/im_models.dart';
+import 'package:doudou/screens/author_screen.dart';
 import 'package:doudou/screens/im_chat_screen.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
@@ -30,6 +31,7 @@ class _ChatIm extends DouyinImApi {
   final bool latestFirst;
   final calls = <BigInt>[];
   final sent = <String>[];
+  final sentDynamic = <DouyinDynamicEmoji>[];
 
   @override
   Future<ImConversation> refresh(ImConversation conversation) async =>
@@ -39,6 +41,15 @@ class _ChatIm extends DouyinImApi {
   Future<BigInt> sendText(String text, ImConversation conversation) async {
     sent.add(text);
     return BigInt.from(999);
+  }
+
+  @override
+  Future<BigInt> sendDynamicEmoji(
+    DouyinDynamicEmoji emoji,
+    ImConversation conversation,
+  ) async {
+    sentDynamic.add(emoji);
+    return BigInt.from(1001);
   }
 
   @override
@@ -64,11 +75,18 @@ class _ChatIm extends DouyinImApi {
   }
 }
 
-ImConversation _conversation() => ImConversation(
-  id: '0:1:1:2',
+ImConversation _conversation({
+  String peerSecUid = '',
+  int type = 1,
+  String name = '测试会话',
+  List<ImParticipant> participants = const [],
+}) => ImConversation(
+  id: type == 1 ? '0:1:1:2' : '0:2:1',
   shortId: BigInt.from(99),
-  type: 1,
-  name: '测试会话',
+  type: type,
+  name: name,
+  participants: participants,
+  peerSecUid: peerSecUid,
   lastMessage: _message(13, '今天二'),
 );
 
@@ -149,6 +167,104 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('聊天页动态表情以表情消息发送并显示为图片', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {'set-cookie': 'ttwid=test-ttwid'},
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return http.Response(
+          '{"e":0,"web_id":"webid-123"}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/emoji/list/') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'emoji_list': [
+              {
+                'display_name': '[微笑]',
+                'emoji_url': {
+                  'url_list': ['https://example.com/smile.png'],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/im/strategy/config') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'interactive_resource_config': {
+              '互动表情': {
+                'interactive_resources': [
+                  {
+                    'display_name': '续火花',
+                    'static_url': 'https://example.com/xuhuohua.png',
+                    'static_type': 'png',
+                    'width': 100,
+                    'height': 100,
+                    'resource_type': 4,
+                    'version': 2,
+                    'biz_type': 1,
+                    'extra': {'light_interaction': '续火花'},
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(client: client),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await _pumpChat(tester, controller, _conversation());
+    await tester.tap(find.byTooltip('表情'));
+    await tester.pumpAndSettle();
+
+    expect(find.byTooltip('续火花'), findsOneWidget);
+    await tester.tap(find.byTooltip('续火花'));
+    await tester.pumpAndSettle();
+
+    expect(im.sentDynamic.map((emoji) => emoji.displayName), ['续火花']);
+    expect(find.text('续火花'), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.image is NetworkImage &&
+            (widget.image as NetworkImage).url ==
+                'https://example.com/xuhuohua.png',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
   testWidgets('首屏已包含最新消息时不再多发请求', (tester) async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
@@ -171,5 +287,100 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('单聊点击顶栏进入对方主页，群聊不提供入口', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return http.Response(
+          '{"e":0,"web_id":"webid-123"}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/user/profile/other/') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'user': {
+              'sec_uid': request.url.queryParameters['sec_user_id'],
+              'nickname': '对方昵称',
+              'uid': '123456',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/aweme/post/') {
+        return http.Response(
+          jsonEncode({'status_code': 0, 'aweme_list': [], 'has_more': 0}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(client: client),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await _pumpChat(tester, controller, _conversation(peerSecUid: 'peer-sec'));
+    expect(find.byTooltip('查看对方主页'), findsOneWidget);
+    expect(find.text('抖音私信 · 点按查看主页'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('查看对方主页'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AuthorScreen), findsOneWidget);
+    expect(find.text('对方昵称'), findsWidgets);
+    expect(
+      captured.where(
+        (request) =>
+            request.url.path == '/aweme/v1/web/user/profile/other/' &&
+            request.url.queryParameters['sec_user_id'] == 'peer-sec',
+      ),
+      isNotEmpty,
+    );
+    expect(
+      captured.where(
+        (request) =>
+            request.url.path == '/aweme/v1/web/aweme/post/' &&
+            request.url.queryParameters['sec_user_id'] == 'peer-sec',
+      ),
+      isNotEmpty,
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    final group = _conversation(
+      type: 2,
+      participants: [
+        ImParticipant(uid: BigInt.one),
+        ImParticipant(uid: BigInt.two),
+        ImParticipant(uid: BigInt.from(3)),
+      ],
+    );
+    await _pumpChat(tester, controller, group);
+    expect(find.byTooltip('查看对方主页'), findsNothing);
+    expect(find.text('群聊 · 3 人'), findsOneWidget);
+    await tester.tap(find.text('测试会话'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthorScreen), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

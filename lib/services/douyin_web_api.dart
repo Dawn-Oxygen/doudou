@@ -107,17 +107,20 @@ class DouyinWebApi {
       'https://mcs.zijieapi.com/webid?aid=6383&sdk_version=5.1.18_zip'
       '&device_platform=web';
 
+  /// 与 Windows / Chrome 131 的 UA 保持一致的公共参数。
+  ///
+  /// 写接口与搜索会对参数指纹和 UA 做一致性校验，版本号、屏幕尺寸、
+  /// 核心数等字段必须成套使用，不能混搭不同客户端版本。
   static const _commonParams = <String, String>{
     'device_platform': 'webapp',
     'aid': '6383',
     'channel': 'channel_pc_web',
-    'update_version_code': '170400',
     'pc_client_type': '1',
     'version_code': '190500',
     'version_name': '19.5.0',
     'cookie_enabled': 'true',
-    'screen_width': '2560',
-    'screen_height': '1440',
+    'screen_width': '1536',
+    'screen_height': '864',
     'browser_language': 'zh-CN',
     'browser_platform': 'Win32',
     'browser_name': 'Chrome',
@@ -127,7 +130,7 @@ class DouyinWebApi {
     'engine_version': '131.0.0.0',
     'os_name': 'Windows',
     'os_version': '10',
-    'cpu_core_num': '24',
+    'cpu_core_num': '16',
     'device_memory': '8',
     'platform': 'PC',
     'downlink': '10',
@@ -147,6 +150,7 @@ class DouyinWebApi {
   String _webid = '';
   bool _sessionReady = false;
   Future<void>? _sessionTask;
+  final Map<String, String> _uidCache = {};
 
   String get baseUrl => _baseUrl;
   bool get isDefaultBase => _baseUrl == defaultBaseUrl;
@@ -631,54 +635,104 @@ class DouyinWebApi {
   }
 
   /// 点赞 / 取消点赞。写操作需要登录 Cookie，并通过新版 a_bogus 签名。
+  ///
+  /// 网页端写接口的 query 只放公共参数、业务参数放表单；同时带
+  /// `x-secsdk-csrf-token: DOWNGRADE` 标记绕过页面脚本的 CSRF 校验。
   Future<void> likePost(String awemeId, bool like) async {
     _requireLogin('点赞');
-    final fp = _ensureVerifyFp();
     if (like) {
       await _post(
         '/aweme/v1/web/commit/item/digg/',
-        {'verifyFp': fp, 'fp': fp},
+        const {},
         form: {'aweme_id': awemeId, 'item_type': '0', 'type': '1'},
+        write: true,
       );
-    } else {
+      return;
+    }
+    try {
       await _post(
         '/aweme/v1/web/cancel/item/digg/multi/',
-        {'verifyFp': fp, 'fp': fp},
+        const {},
         form: {'aweme_ids': awemeId, 'item_type_map': '{"$awemeId":0}'},
+        write: true,
+      );
+    } on DouyinApiException {
+      // 少数账号仍走旧版 digg 接口传 type=0 取消点赞，作为兜底再试一次。
+      await _post(
+        '/aweme/v1/web/commit/item/digg/',
+        const {},
+        form: {'aweme_id': awemeId, 'item_type': '0', 'type': '0'},
+        write: true,
       );
     }
   }
 
   /// 收藏 / 取消收藏。
+  ///
+  /// 与网页端一致：业务参数放在 query，请求体留空；首选
+  /// `commit/item/collect/`，失败时回退到 `aweme/collect/`。
   Future<void> collectPost(String awemeId, bool collect) async {
     _requireLogin('收藏');
-    final fp = _ensureVerifyFp();
-    await _post(
+    final action = collect ? '1' : '0';
+    DouyinApiException? lastError;
+    for (final path in const [
       '/aweme/v1/web/commit/item/collect/',
-      {'verifyFp': fp, 'fp': fp},
-      form: {
-        'aweme_id': awemeId,
-        'item_type': '0',
-        'action': collect ? '1' : '0',
-      },
-    );
+      '/aweme/v1/web/aweme/collect/',
+    ]) {
+      try {
+        await _request(
+          'POST',
+          path,
+          {'aweme_id': awemeId, 'action': action},
+          write: true,
+        );
+        return;
+      } on DouyinApiException catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError ??
+        const DouyinApiException('COLLECT_FAILED', '收藏操作失败，请稍后重试');
+  }
+
+  /// 解析作者的数字 user_id；关注接口只接受 user_id，不接受 sec_uid。
+  Future<String> _resolveUserId(String secUid) async {
+    if (secUid.isEmpty) return '';
+    final cached = _uidCache[secUid];
+    if (cached != null && cached.isNotEmpty) return cached;
+    try {
+      final data = await _get('/aweme/v1/web/user/profile/other/', {
+        'sec_user_id': secUid,
+        'publish_video_strategy_type': '2',
+        'personal_center_strategy': '1',
+      });
+      final user = _map(data['user'] ?? data['user_info']);
+      final uid = _text(
+        user['uid'] ?? user['user_id'] ?? data['uid'] ?? data['user_id'],
+      );
+      if (uid.isNotEmpty) _uidCache[secUid] = uid;
+      return uid;
+    } on DouyinApiException {
+      return '';
+    }
   }
 
   /// 关注 / 取关作者。
   Future<void> followAuthor(String userId, String secUid, bool follow) async {
     _requireLogin('关注');
-    final fp = _ensureVerifyFp();
+    var uid = userId.trim();
+    if (uid.isEmpty) uid = await _resolveUserId(secUid);
+    if (uid.isEmpty) {
+      throw const DouyinApiException(
+        'FOLLOW_TARGET_MISSING',
+        '没有获取到对方用户 ID，暂时无法关注',
+      );
+    }
     await _post(
       '/aweme/v1/web/commit/follow/user/',
-      {'verifyFp': fp, 'fp': fp},
-      form: {
-        if (userId.isNotEmpty) 'user_id': userId,
-        'sec_user_id': secUid,
-        'type': follow ? '1' : '0',
-        'from': '0',
-        'from_pre': '0',
-        'channel_id': '0',
-      },
+      const {},
+      form: {'user_id': uid, 'type': follow ? '1' : '0'},
+      write: true,
     );
   }
 
@@ -700,6 +754,7 @@ class DouyinWebApi {
         'enter_from': 'video_detail',
         'previous_page': 'video_detail',
       },
+      write: true,
       form: {
         'aweme_id': awemeId,
         'text': text,
@@ -948,6 +1003,38 @@ class DouyinWebApi {
               .toList(growable: false)
         : const <DouyinEmoji>[];
     if (emojis.isNotEmpty) _emojiCache = emojis;
+    return emojis;
+  }
+
+  /// 私信互动/动态表情（续火花、比心、摇骰子等）。
+  static List<DouyinDynamicEmoji>? _dynamicEmojiCache;
+
+  Future<List<DouyinDynamicEmoji>> fetchDynamicEmojis({
+    bool force = false,
+  }) async {
+    if (!force && _dynamicEmojiCache != null) return _dynamicEmojiCache!;
+    final verifyFp = _ensureVerifyFp();
+    final data = await _get(
+      '/aweme/v1/web/im/strategy/config',
+      {
+        'app_id': '1128',
+        'publish_video_strategy_type': '2',
+        'scenes': '["interactive_resources"]',
+        if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
+        if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      },
+      // 该接口按 IM 客户端参数下发互动表情，Web 默认的 aid 与版本号需覆盖。
+      commonOverrides: const {
+        'aid': '1128',
+        'version_code': '170400',
+        'version_name': '17.4.0',
+      },
+    );
+    final now = DateTime.now();
+    final emojis = DouyinDynamicEmoji.parseConfig(data)
+        .where((emoji) => emoji.isAvailableAt(now))
+        .toList(growable: false);
+    if (emojis.isNotEmpty) _dynamicEmojiCache = emojis;
     return emojis;
   }
 
@@ -1482,6 +1569,7 @@ class DouyinWebApi {
     bool includeWebid = true,
     bool riskAware = false,
     String? referer,
+    Map<String, String>? commonOverrides,
   }) {
     return _request(
       'GET',
@@ -1492,6 +1580,7 @@ class DouyinWebApi {
       includeWebid: includeWebid,
       riskAware: riskAware,
       referer: referer,
+      commonOverrides: commonOverrides,
     );
   }
 
@@ -1499,8 +1588,9 @@ class DouyinWebApi {
     String path,
     Map<String, String> params, {
     Map<String, String>? form,
+    bool write = false,
   }) {
-    return _request('POST', path, params, form: form);
+    return _request('POST', path, params, form: form, write: write);
   }
 
   Future<Map<String, dynamic>> _request(
@@ -1511,8 +1601,10 @@ class DouyinWebApi {
     bool signed = true,
     bool includeWebid = true,
     bool riskAware = false,
+    bool write = false,
     String? referer,
     Map<String, String>? form,
+    Map<String, String>? commonOverrides,
   }) async {
     if (signed) await _ensureSession();
     final query = StringBuffer();
@@ -1524,7 +1616,11 @@ class DouyinWebApi {
         ..write(Uri.encodeComponent(value));
     }
 
-    for (final entry in {...params, ..._commonParams}.entries) {
+    for (final entry in {
+      ...params,
+      ..._commonParams,
+      ...?commonOverrides,
+    }.entries) {
       append(entry.key, entry.value);
     }
     if (signed) {
@@ -1553,6 +1649,10 @@ class DouyinWebApi {
 
     final headers = _headers();
     if (referer != null) headers['Referer'] = referer;
+    if (write) {
+      // 网页端由安全 SDK 为写接口附带 CSRF 降档标记；直接发请求时手动带上。
+      headers['x-secsdk-csrf-token'] = 'DOWNGRADE';
+    }
     late http.Response response;
     if (method == 'POST') {
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
@@ -1569,8 +1669,11 @@ class DouyinWebApi {
       // 抖音会下发会话级 msToken，后续请求沿用可降低风控概率。
       _cookies['msToken'] = issuedToken;
     }
-    if (riskAware &&
-        (response.headers['x-vc-bdturing-parameters'] ?? '').isNotEmpty) {
+    final verifyDecision =
+        response.headers['x-tt-verify-passport-decision'] ?? '';
+    final bdturing = response.headers['x-vc-bdturing-parameters'] ?? '';
+    final hasRiskHeader = verifyDecision.isNotEmpty || bdturing.isNotEmpty;
+    if (riskAware && bdturing.isNotEmpty) {
       // 搜索风控会带滑块参数，即使 HTTP 状态是 200 也不能当正常结果。
       throw _verifyCheckError();
     }
@@ -1578,7 +1681,9 @@ class DouyinWebApi {
       if (riskAware) throw _verifyCheckError();
       throw DouyinApiException(
         'RISK_CONTROL',
-        '抖音拒绝了本次请求（HTTP ${response.statusCode}），请稍后重试或更换网络',
+        write
+            ? '抖音拒绝了本次操作（HTTP ${response.statusCode}），可能触发风控，请稍后重试'
+            : '抖音拒绝了本次请求（HTTP ${response.statusCode}），请稍后重试或更换网络',
         retryAfter: 30,
       );
     }
@@ -1588,9 +1693,18 @@ class DouyinWebApi {
         '抖音接口请求失败（HTTP ${response.statusCode}）',
       );
     }
-    if (response.bodyBytes.isEmpty) {
-      // 搜索静默风控常见返回 200 + 空响应体，不能误判成登录失效。
+    final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
+    if (bodyText.trim().isEmpty) {
+      // 搜索/写接口静默风控常见返回 200 + 空响应体，不能误判成登录失效。
       if (riskAware) throw _verifyCheckError();
+      if (write) {
+        throw DouyinApiException(
+          'WRITE_UNCONFIRMED',
+          hasRiskHeader
+              ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试'
+              : '抖音未确认本次操作（可能触发风控或登录已过期），请稍后重试',
+        );
+      }
       throw DouyinApiException(
         'LOGIN_REQUIRED',
         hasUserCookie
@@ -1600,14 +1714,29 @@ class DouyinWebApi {
     }
     Map<String, dynamic> envelope;
     try {
-      envelope =
-          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      envelope = jsonDecode(bodyText) as Map<String, dynamic>;
     } on FormatException {
+      if (write) {
+        throw DouyinApiException(
+          'WRITE_UNCONFIRMED',
+          hasRiskHeader
+              ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试'
+              : '抖音未确认本次操作，请稍后重试',
+        );
+      }
       throw const DouyinApiException(
         'UPSTREAM_CHANGED',
         '抖音返回了无法识别的内容，接口可能已变更',
       );
     } on TypeError {
+      if (write) {
+        throw DouyinApiException(
+          'WRITE_UNCONFIRMED',
+          hasRiskHeader
+              ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试'
+              : '抖音未确认本次操作，请稍后重试',
+        );
+      }
       throw const DouyinApiException(
         'UPSTREAM_CHANGED',
         '抖音返回了无法识别的内容，接口可能已变更',
@@ -1619,9 +1748,17 @@ class DouyinWebApi {
           (statusCode == 8 || statusCode == 2154 || statusCode == 10000)) {
         throw _verifyCheckError();
       }
+      if (write && hasRiskHeader) {
+        throw const DouyinApiException(
+          'VERIFY_CHECK',
+          '操作被抖音风控拦截，请稍后在抖音网页完成验证再试',
+        );
+      }
       throw DouyinApiException(
         'UPSTREAM_$statusCode',
-        _statusMessage(statusCode),
+        write
+            ? '操作未成功（${_statusMessage(statusCode)}），请稍后重试'
+            : _statusMessage(statusCode),
       );
     }
     return envelope;
@@ -1637,7 +1774,12 @@ class DouyinWebApi {
         ..write('=')
         ..write(entry.value);
     }
-    final uifid = _userCookies['UIFID'] ?? _userCookies['UIFID_TEMP'] ?? '';
+    final uifid =
+        _cookies['UIFID'] ??
+        _cookies['UIFID_TEMP'] ??
+        _userCookies['UIFID'] ??
+        _userCookies['UIFID_TEMP'] ??
+        '';
     return {
       'User-Agent': _userAgent,
       'Referer': 'https://www.douyin.com/?recommend=1',

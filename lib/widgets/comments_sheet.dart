@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/danmaku.dart';
+import '../theme/app_theme.dart';
 import '../models/video_post.dart';
 import '../screens/author_screen.dart';
 import '../screens/settings_screen.dart';
@@ -258,7 +259,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
                   color: colors.primaryContainer,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                 ),
                 child: Icon(
                   Icons.forum_rounded,
@@ -385,18 +386,11 @@ class _CommentsSheetState extends State<CommentsSheet> {
                 IconButton.filled(
                   onPressed: _sending ? null : _publish,
                   tooltip: '发送评论',
-                  style: IconButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    disabledForegroundColor: Colors.white70,
-                  ),
                   icon: _sending
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.send_rounded),
                 ),
@@ -558,7 +552,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
                       _likedComments.remove(comment.id);
                     }
                   }),
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusPill),
                   child: Padding(
                     padding: const EdgeInsets.all(4),
                     child: Column(
@@ -684,7 +678,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
       child: GestureDetector(
         onTap: () => showImageViewer(context, [url]),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
           child: Image.network(
             url,
             width: width,

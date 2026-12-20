@@ -190,11 +190,7 @@ class _BoardHeader extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppTheme.radiusXLarge),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.tertiaryContainer, colors.surfaceContainerHigh],
-        ),
+        color: colors.tertiaryContainer,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,11 +202,7 @@ class _BoardHeader extends StatelessWidget {
                 height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [colors.tertiary, colors.primary],
-                  ),
+                  color: colors.tertiary,
                 ),
                 child: Icon(
                   Icons.local_fire_department_rounded,
@@ -232,9 +224,7 @@ class _BoardHeader extends StatelessWidget {
                     Text(
                       subtitle,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onTertiaryContainer.withValues(
-                          alpha: .72,
-                        ),
+                        color: colors.onTertiaryContainer,
                       ),
                     ),
                   ],
@@ -246,8 +236,8 @@ class _BoardHeader extends StatelessWidget {
                   vertical: 5,
                 ),
                 decoration: BoxDecoration(
-                  color: colors.surface.withValues(alpha: .62),
-                  borderRadius: BorderRadius.circular(999),
+                  color: colors.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusPill),
                 ),
                 child: Text(
                   '${items.length} 条',
@@ -260,7 +250,7 @@ class _BoardHeader extends StatelessWidget {
           Text(
             rising ? '公开数据 · 点击词条查看相关视频' : '公开热榜 · 点击词条查看相关视频',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: colors.onTertiaryContainer.withValues(alpha: .72),
+              color: colors.onTertiaryContainer,
             ),
           ),
         ],

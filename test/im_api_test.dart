@@ -254,4 +254,64 @@ void main() {
     final id = await im.sendText('hi', _conversation());
     expect(id, BigInt.from(777));
   });
+
+  test('发送动态表情私信使用消息类型 5 与 aweType 507 内容', () async {
+    late http.Request sent;
+    final client = MockClient((request) async {
+      sent = request;
+      return http.Response.bytes(_sendResponse(246810), 200);
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+    const emoji = DouyinDynamicEmoji(
+      displayName: '续火花',
+      staticUrl: 'https://example.com/xuhuohua.png',
+      staticType: 'png',
+      animateUrl: 'https://example.com/xuhuohua.webp',
+      animateType: 'webp',
+      width: 100,
+      height: 100,
+      resourceType: 4,
+      version: 2,
+      bizType: 1,
+      lightInteraction: '续火花',
+    );
+
+    final id = await im.sendDynamicEmoji(emoji, _conversation());
+    expect(id, BigInt.from(246810));
+    final message = _decode(_sentMessagePayload(sent));
+    expect(message[6]!.first, 5);
+    expect(utf8.decode(message[7]!.first as List<int>), 'ticket-1');
+    final content =
+        jsonDecode(utf8.decode(message[4]!.first as List<int>))
+            as Map<String, dynamic>;
+    expect(content['aweType'], 507);
+    expect(content['display_name'], '续火花');
+    expect(content['width'], 100);
+    expect(content['height'], 100);
+    expect(content['image_type'], 'webp');
+    expect(content['resource_type'], 4);
+    expect(content['version'], 2);
+    expect(content['biz_type'], 1);
+    expect(content['extra'], {'light_interaction': '续火花'});
+    final url = content['url'] as Map<String, dynamic>;
+    expect(url['uri'], 'https://example.com/xuhuohua.webp');
+    expect(url['url_list'], [
+      'https://example.com/xuhuohua.png',
+      'https://example.com/xuhuohua.webp',
+    ]);
+    final clientId = utf8.decode(message[8]!.first as List<int>);
+    expect(clientId, isNotEmpty);
+    final ext = <String, String>{};
+    for (final raw in message[5] ?? const <Object>[]) {
+      final pair = _decode(raw as List<int>);
+      ext[utf8.decode(pair[1]!.first as List<int>)] = utf8.decode(
+        pair[2]!.first as List<int>,
+      );
+    }
+    expect(ext['s:client_message_id'], clientId);
+    expect(ext['s:mentioned_users'], '');
+  });
 }

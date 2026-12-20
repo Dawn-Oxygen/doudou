@@ -14,6 +14,7 @@ import '../screens/topic_screen.dart';
 import '../screens/video_feed_screen.dart';
 import '../services/douyin_web_api.dart';
 import '../services/media_downloader.dart';
+import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import 'comments_sheet.dart';
@@ -26,6 +27,7 @@ class PostFeedPage extends StatelessWidget {
     required this.post,
     required this.active,
     this.onCompleted,
+    this.preloader,
   });
 
   final VideoPost post;
@@ -34,6 +36,9 @@ class PostFeedPage extends StatelessWidget {
   /// 当前作品播放结束时的回调，用于自动连播。
   final VoidCallback? onCompleted;
 
+  /// 列表上下文的视频预加载器。
+  final VideoPreloader? preloader;
+
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
@@ -41,7 +46,12 @@ class PostFeedPage extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        VideoSurface(post: post, active: active, onCompleted: onCompleted),
+        VideoSurface(
+          post: post,
+          active: active,
+          onCompleted: onCompleted,
+          preloader: preloader,
+        ),
         const IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -50,8 +60,8 @@ class PostFeedPage extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 colors: [
                   AppTheme.overlayScrim,
-                  Colors.transparent,
-                  Colors.transparent,
+                  AppTheme.transparent,
+                  AppTheme.transparent,
                   AppTheme.overlayScrimStrong,
                 ],
                 stops: [0, .18, .48, 1],
@@ -86,14 +96,14 @@ class _PostCaption extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const shadow = [Shadow(color: Colors.black54, blurRadius: 3)];
+    const shadow = [Shadow(color: AppTheme.overlayScrim, blurRadius: 3)];
     final topics = post.hashtags
         .where((tag) => tag.isUsable)
         .take(4)
         .toList(growable: false);
     return DefaultTextStyle.merge(
       style: Theme.of(context).textTheme.bodyMedium!
-          .copyWith(color: Colors.white, shadows: shadow),
+          .copyWith(color: AppTheme.onOverlay, shadows: shadow),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -103,7 +113,7 @@ class _PostCaption extends StatelessWidget {
               onTap: post.author.isUsable
                   ? () => showAuthorScreen(context, post.author)
                   : null,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
@@ -195,7 +205,7 @@ class _PostCaption extends StatelessWidget {
                       fallbackTitle: post.musicTitle,
                     )
                   : null,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
@@ -274,10 +284,10 @@ class _TopicChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: AppTheme.onOverlay.withValues(alpha: .16),
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           child: Row(
@@ -820,7 +830,9 @@ class _ActionButton extends StatelessWidget {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: AppTheme.onOverlay,
-              shadows: const [Shadow(color: Colors.black54, blurRadius: 3)],
+              shadows: const [
+                Shadow(color: AppTheme.overlayScrim, blurRadius: 3),
+              ],
             ),
           ),
         ],

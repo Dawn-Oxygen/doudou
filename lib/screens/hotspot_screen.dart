@@ -156,11 +156,7 @@ class _HotspotHeader extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppTheme.radiusXLarge),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.tertiaryContainer, colors.surfaceContainerHigh],
-        ),
+        color: colors.tertiaryContainer,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -173,11 +169,7 @@ class _HotspotHeader extends StatelessWidget {
                 height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [colors.tertiary, colors.primary],
-                  ),
+                  color: colors.tertiary,
                 ),
                 alignment: Alignment.center,
                 child: rank > 0
@@ -208,9 +200,7 @@ class _HotspotHeader extends StatelessWidget {
                     Text(
                       subtitle,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colors.onTertiaryContainer.withValues(
-                          alpha: .72,
-                        ),
+                        color: colors.onTertiaryContainer,
                       ),
                     ),
                   ],
@@ -330,8 +320,8 @@ class _Pill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: colors.surface.withValues(alpha: .62),
-        borderRadius: BorderRadius.circular(999),
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

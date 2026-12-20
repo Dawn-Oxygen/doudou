@@ -45,7 +45,8 @@ function cors(res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,OPTIONS');
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'Content-Length,Content-Range,Accept-Ranges,Location,x-douyin-cookies,x-ms-token',
+    'Content-Length,Content-Range,Accept-Ranges,Location,x-douyin-cookies,x-ms-token,' +
+      'x-tt-verify-passport-decision,x-vc-bdturing-parameters',
   );
 }
 
@@ -275,6 +276,9 @@ async function handleApi(req, res, url) {
     'sec-ch-ua': '"Not/A)Brand";v="8", "Chromium";v="155", "Google Chrome";v="155"',
     Cookie: cookies.join('; '),
   };
+  if (req.headers['x-secsdk-csrf-token']) {
+    headers['x-secsdk-csrf-token'] = req.headers['x-secsdk-csrf-token'];
+  }
   if (body !== undefined) {
     headers['Content-Type'] = req.headers['content-type'] || 'application/x-www-form-urlencoded';
   }
@@ -289,6 +293,10 @@ async function handleApi(req, res, url) {
   cors(res);
   const issuedToken = upstream.headers.get('x-ms-token');
   if (issuedToken) res.setHeader('x-ms-token', issuedToken);
+  for (const name of ['x-tt-verify-passport-decision', 'x-vc-bdturing-parameters']) {
+    const value = upstream.headers.get(name);
+    if (value) res.setHeader(name, value);
+  }
   res.writeHead(upstream.status, {
     'content-type': upstream.headers.get('content-type') || 'application/json',
     'cache-control': 'no-store',

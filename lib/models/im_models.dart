@@ -226,6 +226,150 @@ class ImUnsupportedBody extends ImMessageBody {
   String get preview => '[消息]';
 }
 
+/// 抖音私信互动/动态表情（续火花、比心、摇骰子、猜拳等）。
+///
+/// 来自 `im/strategy/config` 的 `interactive_resources`，发送时不是文字，
+/// 而是消息类型 5、内容 `aweType=507` 的表情消息；字段结构参考
+/// Rockedw/douyin-web-api-sdk 的动态表情模板。
+class DouyinDynamicEmoji {
+  const DouyinDynamicEmoji({
+    required this.displayName,
+    this.staticUrl = '',
+    this.staticType = '',
+    this.animateUrl = '',
+    this.animateType = '',
+    this.width = 100,
+    this.height = 100,
+    this.resourceType = 0,
+    this.version = 0,
+    this.bizType = 0,
+    this.lightInteraction = '',
+    this.category = '',
+    this.visibleStartTime = 0,
+    this.visibleEndTime = 0,
+  });
+
+  final String displayName;
+  final String staticUrl;
+  final String staticType;
+  final String animateUrl;
+  final String animateType;
+  final int width;
+  final int height;
+  final int resourceType;
+  final int version;
+  final int bizType;
+  final String lightInteraction;
+  final String category;
+
+  /// 秒级时间戳；0 表示不限制。
+  final int visibleStartTime;
+  final int visibleEndTime;
+
+  bool get isUsable =>
+      displayName.isNotEmpty && (staticUrl.isNotEmpty || animateUrl.isNotEmpty);
+
+  String get previewUrl => animateUrl.isNotEmpty ? animateUrl : staticUrl;
+
+  bool isAvailableAt(DateTime now) {
+    final seconds = now.millisecondsSinceEpoch ~/ 1000;
+    if (visibleStartTime > 0 && seconds < visibleStartTime) return false;
+    if (visibleEndTime > 0 && seconds > visibleEndTime) return false;
+    return true;
+  }
+
+  /// 生成发送到 `/v1/message/send` 的 content JSON。
+  Map<String, Object?> toMessageContent() {
+    final primary = animateUrl.isNotEmpty ? animateUrl : staticUrl;
+    final urls = <String>[];
+    if (staticUrl.isNotEmpty) urls.add(staticUrl);
+    if (animateUrl.isNotEmpty && animateUrl != staticUrl) urls.add(animateUrl);
+    if (urls.isEmpty && primary.isNotEmpty) urls.add(primary);
+    final imageType = animateType.isNotEmpty
+        ? animateType
+        : (staticType.isNotEmpty ? staticType : 'png');
+    return {
+      'display_name': displayName,
+      'height': height,
+      'width': width,
+      'image_id': 0,
+      'image_type': imageType,
+      'package_id': 0,
+      'show_notice': false,
+      'resource_type': resourceType,
+      'updateConversationTime': true,
+      'url': {
+        'height': 0,
+        'data_size': 0,
+        'uri': primary,
+        'url_list': urls,
+        'width': 0,
+      },
+      'createdAt': 0,
+      'is_card': false,
+      'msgHint': '',
+      'aweType': 507,
+      'version': version,
+      'biz_type': bizType,
+      if (lightInteraction.isNotEmpty)
+        'extra': {'light_interaction': lightInteraction},
+    };
+  }
+
+  static DouyinDynamicEmoji? tryParse(dynamic raw, {String category = ''}) {
+    final map = _mapOf(raw);
+    final name = _string(map['display_name'])?.trim() ?? '';
+    if (name.isEmpty) return null;
+    final staticUrl = _string(map['static_url']) ?? '';
+    final animateUrl = _string(map['animate_url']) ?? '';
+    if (staticUrl.isEmpty && animateUrl.isEmpty) return null;
+    final extra = _mapOf(map['extra']);
+    final light =
+        _string(extra['light_interaction']) ??
+        _string(map['light_interaction']) ??
+        '';
+    final width = _int(map['width']);
+    final height = _int(map['height']);
+    return DouyinDynamicEmoji(
+      displayName: name,
+      staticUrl: staticUrl,
+      staticType: _string(map['static_type']) ?? '',
+      animateUrl: animateUrl,
+      animateType: _string(map['animate_type']) ?? '',
+      width: width > 0 ? width : 100,
+      height: height > 0 ? height : 100,
+      resourceType: _int(map['resource_type']),
+      version: _int(map['version']),
+      bizType: _int(map['biz_type']),
+      lightInteraction: light,
+      category: category,
+      visibleStartTime: _int(map['visible_start_time']),
+      visibleEndTime: _int(map['visible_end_time']),
+    );
+  }
+
+  /// 从策略配置接口返回中解析所有分类的动态表情。
+  static List<DouyinDynamicEmoji> parseConfig(dynamic raw) {
+    final root = _mapOf(raw);
+    final configs = root['interactive_resource_config'];
+    if (configs is! Map) return const [];
+    final result = <DouyinDynamicEmoji>[];
+    final seen = <String>{};
+    for (final entry in configs.entries) {
+      final category = '${entry.key}';
+      final config = _mapOf(entry.value);
+      final resources = config['interactive_resources'];
+      if (resources is! List) continue;
+      for (final item in resources) {
+        final emoji = DouyinDynamicEmoji.tryParse(item, category: category);
+        if (emoji == null || !seen.add(emoji.displayName)) continue;
+        result.add(emoji);
+      }
+    }
+    return result;
+  }
+}
+
 /// 抖音私信消息。
 class ImMessage {
   ImMessage({

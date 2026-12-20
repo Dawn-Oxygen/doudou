@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../services/avatar_cache.dart';
+import '../theme/app_theme.dart';
 
 class AppLogo extends StatelessWidget {
   const AppLogo({super.key, this.compact = false, this.light = false});
@@ -22,7 +23,7 @@ class AppLogo extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final titleColor = light ? Colors.white : scheme.onSurface;
+    final titleColor = light ? AppTheme.onOverlay : scheme.onSurface;
     final size = compact ? 34.0 : 40.0;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -46,7 +47,7 @@ class AppLogo extends StatelessWidget {
             '抖抖',
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
               color: titleColor,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w500,
               letterSpacing: 1.2,
             ),
           ),

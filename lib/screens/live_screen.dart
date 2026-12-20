@@ -191,7 +191,7 @@ class _LiveCard extends StatelessWidget {
                         gradient: LinearGradient(
                           begin: Alignment.center,
                           end: Alignment.bottomCenter,
-                          colors: [Colors.transparent, AppTheme.overlayScrim],
+                          colors: [AppTheme.transparent, AppTheme.overlayScrim],
                         ),
                       ),
                     ),
@@ -206,7 +206,7 @@ class _LiveCard extends StatelessWidget {
                       ),
                       decoration: BoxDecoration(
                         color: AppTheme.like,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,

@@ -140,14 +140,7 @@ class _MusicScreenState extends State<MusicScreen> {
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(AppTheme.radiusXLarge),
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      colors.secondaryContainer,
-                      colors.surfaceContainerHigh,
-                    ],
-                  ),
+                  color: colors.surfaceContainerHigh,
                 ),
                 child: Row(
                   children: [
@@ -306,8 +299,8 @@ class _Pill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: colors.surface.withValues(alpha: .6),
-        borderRadius: BorderRadius.circular(999),
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

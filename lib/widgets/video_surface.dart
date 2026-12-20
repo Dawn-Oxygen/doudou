@@ -8,6 +8,7 @@ import '../models/app_preferences.dart';
 import '../models/danmaku.dart';
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
+import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import 'common.dart';
@@ -20,6 +21,7 @@ class VideoSurface extends StatefulWidget {
     required this.post,
     required this.active,
     this.onCompleted,
+    this.preloader,
   });
 
   final VideoPost post;
@@ -27,6 +29,9 @@ class VideoSurface extends StatefulWidget {
 
   /// 开启自动连播时，当前视频播放结束会回调一次。
   final VoidCallback? onCompleted;
+
+  /// 上层列表的预加载器，切换到本条时可接管已预热的控制器。
+  final VideoPreloader? preloader;
 
   @override
   State<VideoSurface> createState() => _VideoSurfaceState();
@@ -48,6 +53,13 @@ class _VideoSurfaceState extends State<VideoSurface> {
   Timer? _progressTimer;
   bool _resumed = false;
   bool _completionNotified = false;
+
+  /// 用户主动静音（长按右侧播放设置）；新控制器也要继承该偏好。
+  bool _userMuted = false;
+
+  /// 浏览器拦截有声自动播放后临时静音，下一次用户手势会恢复音量。
+  bool _autoplayMuted = false;
+  bool _autoplayHintShown = false;
 
   bool get _shouldLoop {
     final preferences = _preferences;
@@ -134,12 +146,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
 
   void _ensureSources() {
     if (_sources.isNotEmpty) return;
-    _sources = [
-      ...widget.post.playUrls.where((url) => url.isNotEmpty),
-      if (widget.post.videoUrl.isNotEmpty &&
-          !widget.post.playUrls.contains(widget.post.videoUrl))
-        widget.post.videoUrl,
-    ];
+    _sources = playableVideoSources(widget.post);
     _sourceIndex = 0;
   }
 
@@ -150,22 +157,31 @@ class _VideoSurfaceState extends State<VideoSurface> {
       return;
     }
     final api = AppScope.of(context).api;
-    final url = api.playbackUrl(_sources[_sourceIndex], viaProxy: kIsWeb);
-    final controller = VideoPlayerController.networkUrl(
-      Uri.parse(url),
-      httpHeaders: const {
-        'User-Agent': 'Mozilla/5.0',
-        'Referer': 'https://www.douyin.com/',
-      },
-    );
+    final rawSource = _sources[_sourceIndex];
+    final preloaded = _sourceIndex == 0
+        ? widget.preloader?.takeReady(widget.post, rawSource)
+        : null;
+    final url = api.playbackUrl(rawSource, viaProxy: kIsWeb);
+    final controller =
+        preloaded ??
+        VideoPlayerController.networkUrl(
+          Uri.parse(url),
+          httpHeaders: videoRequestHeaders,
+        );
     _controller = controller;
     _completionNotified = false;
+    _autoplayMuted = false;
     controller.addListener(_onControllerUpdate);
     try {
-      await controller.initialize();
+      if (!controller.value.isInitialized) {
+        await controller.initialize();
+      }
       if (!mounted || _controller != controller) {
         await controller.dispose();
         return;
+      }
+      if (_userMuted && controller.value.volume > 0) {
+        await controller.setVolume(0);
       }
       await controller.setLooping(_shouldLoop);
       await controller.setPlaybackSpeed(_preferences!.playbackSpeed);
@@ -267,14 +283,27 @@ class _VideoSurfaceState extends State<VideoSurface> {
     try {
       await controller.play();
     } catch (_) {
-      // 浏览器会阻止有声自动播放；先静音起播，长按视频右侧可重新开启声音。
+      // 浏览器会阻止有声自动播放：先静音起播，等用户下一次点击/滑动再恢复声音。
+      _autoplayMuted = true;
       await controller.setVolume(0);
       await controller.play();
-      if (mounted) {
+      if (mounted && !_autoplayHintShown) {
+        _autoplayHintShown = true;
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          const SnackBar(content: Text('浏览器限制了有声自动播放，长按视频右侧可开启声音')),
+          const SnackBar(content: Text('浏览器限制了有声自动播放，点击视频即可恢复声音')),
         );
       }
+    }
+  }
+
+  /// 浏览器拦截自动播放造成的临时静音在用户手势后恢复；手动静音不自动恢复。
+  Future<void> _restoreSound(VideoPlayerController controller) async {
+    if (!_autoplayMuted || _userMuted) return;
+    _autoplayMuted = false;
+    try {
+      await controller.setVolume(1);
+    } catch (_) {
+      // 控制器已切换或释放时忽略。
     }
   }
 
@@ -384,7 +413,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
     if (widget.active && _preferences!.autoPlay) {
-      unawaited(_resumePlayback(controller));
+      unawaited(_resumePlayback(controller, userGesture: true));
     } else {
       unawaited(controller.pause());
       _saveProgress(force: true);
@@ -398,13 +427,17 @@ class _VideoSurfaceState extends State<VideoSurface> {
       if (controller.value.isPlaying) {
         controller.pause();
       } else {
-        unawaited(_resumePlayback(controller));
+        unawaited(_resumePlayback(controller, userGesture: true));
       }
     });
   }
 
   /// 已播放到结尾时先回到开头，再重新播放。
-  Future<void> _resumePlayback(VideoPlayerController controller) async {
+  Future<void> _resumePlayback(
+    VideoPlayerController controller, {
+    bool userGesture = false,
+  }) async {
+    if (userGesture) await _restoreSound(controller);
     if (controller.value.isCompleted) {
       await controller.seekTo(Duration.zero);
     }
@@ -432,6 +465,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
     _boostPreviousSpeed = previous;
     _boostSpeed = target;
     setState(() {});
+    unawaited(_restoreSound(controller));
     unawaited(controller.setPlaybackSpeed(target));
   }
 
@@ -451,6 +485,8 @@ class _VideoSurfaceState extends State<VideoSurface> {
   Future<void> _showPlayerOptions() async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
+    await _restoreSound(controller);
+    if (!mounted) return;
     var speed = controller.value.playbackSpeed;
     await showModalBottomSheet<void>(
       context: context,
@@ -474,9 +510,11 @@ class _VideoSurfaceState extends State<VideoSurface> {
                     title: const Text('声音'),
                     subtitle: Text(soundOn ? '已开启' : '当前静音'),
                     value: soundOn,
-                    onChanged: (on) {
-                      controller.setVolume(on ? 1 : 0);
-                      setSheetState(() {});
+                    onChanged: (on) async {
+                      _userMuted = !on;
+                      _autoplayMuted = false;
+                      await controller.setVolume(on ? 1 : 0);
+                      if (sheetContext.mounted) setSheetState(() {});
                     },
                   ),
                   const Divider(height: 1),
@@ -582,7 +620,10 @@ class _VideoSurfaceState extends State<VideoSurface> {
     final controller = _controller;
     setState(() => _dragValue = null);
     controller?.seekTo(Duration(milliseconds: value.round()));
-    if (_resumeAfterSeek) controller?.play();
+    if (_resumeAfterSeek && controller != null) {
+      unawaited(_restoreSound(controller));
+      controller.play();
+    }
     _resumeAfterSeek = false;
   }
 
@@ -629,7 +670,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
                       IgnorePointer(
                         child: LayoutBuilder(
                           builder: (context, constraints) => ColoredBox(
-                            color: Colors.black,
+                            color: AppTheme.mediaSurface,
                             child: FittedBox(
                               fit: _preferences!.videoFit.resolve(
                                 videoSize: value.size,
@@ -661,14 +702,14 @@ class _VideoSurfaceState extends State<VideoSurface> {
                             width: 68,
                             height: 68,
                             decoration: const BoxDecoration(
-                              color: Colors.black38,
+                              color: AppTheme.onOverlayDisabled,
                               shape: BoxShape.circle,
                             ),
                             child: Icon(
                               value.isInitialized
                                   ? Icons.play_arrow_rounded
                                   : Icons.more_horiz,
-                              color: Colors.white,
+                              color: AppTheme.onOverlay,
                               size: 44,
                             ),
                           ),
@@ -705,8 +746,8 @@ class _VideoSurfaceState extends State<VideoSurface> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: .55),
-                      borderRadius: BorderRadius.circular(999),
+                      color: AppTheme.overlayScrim,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusPill),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -846,7 +887,7 @@ class _ImageGallery extends StatelessWidget {
           itemCount: images.length,
           onPageChanged: onPageChanged,
           itemBuilder: (context, page) => ColoredBox(
-            color: Colors.black,
+            color: AppTheme.mediaSurface,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => Navigator.of(context).push(
@@ -873,7 +914,7 @@ class _ImageGallery extends StatelessWidget {
                 errorBuilder: (_, _, _) => const Center(
                   child: Icon(
                     Icons.broken_image_outlined,
-                    color: Colors.white38,
+                    color: AppTheme.onOverlayDisabled,
                     size: 40,
                   ),
                 ),
@@ -896,8 +937,10 @@ class _ImageGallery extends StatelessWidget {
                     width: dot == index ? 16 : 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color: dot == index ? Colors.white : Colors.white38,
-                      borderRadius: BorderRadius.circular(3),
+                      color: dot == index
+                          ? AppTheme.onOverlay
+                          : AppTheme.onOverlayDisabled,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusPill),
                     ),
                   ),
               ],

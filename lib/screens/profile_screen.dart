@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
@@ -11,7 +10,6 @@ import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
 import 'cloud_collection_screen.dart';
 import 'collection_screen.dart';
-import 'home_screen.dart';
 import 'remote_posts_screen.dart';
 import 'settings_screen.dart';
 import 'user_list_screen.dart';
@@ -154,7 +152,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
-    final imported = controller.posts;
     final liked = controller.likedPosts;
     final saved = controller.savedPosts;
     final history = controller.historyPosts;
@@ -345,17 +342,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       onPressed: () =>
                                           showSettingsScreen(context),
                                     ),
-                                    if (account != null)
-                                      ActionChip(
-                                        avatar: const Icon(
-                                          Icons.video_library_outlined,
-                                          size: 16,
-                                        ),
-                                        label: const Text('我的抖音作品'),
-                                        labelStyle: theme.textTheme.labelLarge,
-                                        onPressed: () =>
-                                            _openAccountWorks(account),
-                                      ),
                                     if (_accountError != null &&
                                         account == null)
                                       ActionChip(
@@ -478,12 +464,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
               constraints: const BoxConstraints(maxWidth: 840),
               child: TabBarView(
                 children: [
-                  _PostCollection(
-                    posts: imported,
-                    emptyIcon: Icons.video_library_outlined,
-                    emptyText: '推荐流与导入作品会显示在这里',
-                    actionLabel: '导入第一条作品',
-                  ),
+                  if (loggedIn)
+                    _AccountPostsTab(
+                      key: const ValueKey('profile_works_remote'),
+                      loader: (controller, cursor) async {
+                        final secUid = await _selfSecUid(controller);
+                        return controller.api.fetchUserPosts(
+                          secUid,
+                          cursor: cursor,
+                        );
+                      },
+                      emptyIcon: Icons.video_library_outlined,
+                      emptyText: '账号还没有发布作品',
+                    )
+                  else
+                    _PostCollection(
+                      posts: const [],
+                      emptyIcon: Icons.video_library_outlined,
+                      emptyText: '登录后查看你发布的抖音作品',
+                    ),
                   if (loggedIn)
                     _AccountPostsTab(
                       key: const ValueKey('profile_liked_remote'),
@@ -543,33 +542,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showAppSnackBar(context, '资料已保存到本机');
   }
 
-  Future<void> _openAccountWorks(VideoAuthor account) {
-    return Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => RemotePostsScreen(
-          title: '我的抖音作品',
-          loader: (controller, cursor) =>
-              controller.api.fetchUserPosts(account.id, cursor: cursor),
-          emptyText: '账号还没有发布作品',
-          actions: [
-            IconButton(
-              onPressed: () => _openExternal(account.webUrl),
-              icon: const Icon(Icons.public_rounded),
-              tooltip: '在抖音网页打开',
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 
-  Future<void> _openExternal(String url) async {
-    if (url.isEmpty) return;
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
-  }
 }
 
 /// 未登录时的个人卡片：只保留登录入口，不展示访客资料与本机统计。
@@ -1041,13 +1014,11 @@ class _PostCollection extends StatelessWidget {
     required this.posts,
     required this.emptyIcon,
     required this.emptyText,
-    this.actionLabel,
   });
 
   final List<VideoPost> posts;
   final IconData emptyIcon;
   final String emptyText;
-  final String? actionLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -1079,13 +1050,6 @@ class _PostCollection extends StatelessWidget {
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    if (actionLabel != null) ...[
-                      const SizedBox(height: 14),
-                      FilledButton.tonal(
-                        onPressed: () => showImportVideoSheet(context),
-                        child: Text(actionLabel!),
-                      ),
-                    ],
                   ],
                 ),
               ),

@@ -449,7 +449,7 @@ class _SearchSuggestions extends StatelessWidget {
         ],
         if (!hasCookie) ...[
           SurfaceCard(
-            color: colors.secondaryContainer.withValues(alpha: .55),
+            color: colors.secondaryContainer,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -510,7 +510,7 @@ class _SearchSuggestions extends StatelessWidget {
                 for (var index = 0; index < words.length; index++)
                   InkWell(
                     onTap: () => onSearch(words[index]),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
@@ -591,7 +591,7 @@ class _HighlightedKeyword extends StatelessWidget {
     if (index < 0) {
       return Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
     }
-    final strong = base.copyWith(fontWeight: FontWeight.w700);
+    final strong = base.copyWith(fontWeight: FontWeight.w500);
     return Text.rich(
       TextSpan(
         children: [

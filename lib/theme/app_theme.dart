@@ -28,6 +28,9 @@ class AppTheme {
   static const radiusLarge = 16.0;
   static const radiusXLarge = 28.0;
 
+  /// 胶囊 / 全圆角形状（M3 stadium shape）。
+  static const radiusPill = 999.0;
+
   /// Material 3 间距刻度（4dp 基准网格）。
   static const spaceXs = 4.0;
   static const spaceSm = 8.0;
@@ -37,6 +40,7 @@ class AppTheme {
   static const space2xl = 32.0;
 
   /// 视频/直播等媒体浮层统一使用的遮罩与前景色。
+  static const transparent = Color(0x00000000);
   static const mediaSurface = Colors.black;
   static const overlayScrim = Color(0x8A000000);
   static const overlayScrimStrong = Color(0xD9000000);

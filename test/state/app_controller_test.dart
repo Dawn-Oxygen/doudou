@@ -181,7 +181,8 @@ void main() {
       });
       final controller = await _controller();
       await controller.saveProfile(name: '本机资料', bio: '简介');
-      await controller.toggleSave(_post);
+      final folder = await controller.createFolder('稍后看');
+      await controller.saveToFolder(folder.id, _post);
       await controller.recordHistory(_post);
       await controller.rememberSearch('本机搜索');
       await controller.setThemeMode(ThemeMode.dark);
@@ -204,6 +205,51 @@ void main() {
       final restarted = await _controller();
       expect(restarted.preferences.toJson(), const AppPreferences().toJson());
       expect(restarted.savedPosts.single.id, _post.id);
+    });
+
+    test('写接口未确认时回滚点赞、收藏与关注状态', () async {
+      SharedPreferences.setMockInitialValues({
+        'douyin_cookie': 'ttwid=own-session; sessionid=own-login',
+      });
+      final client = MockClient((request) async {
+        if (request.url.host == 'mcs.zijieapi.com') {
+          return http.Response(
+            '{"e":0,"web_id":"webid-123"}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path == '/aweme/v1/web/user/profile/other/') {
+          return http.Response(
+            '{"status_code":0,"user":{"uid":"123456","sec_uid":"author"}}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        // 写接口返回 200 空响应：抖音风控或未确认，不能当作成功。
+        return http.Response('', 200);
+      });
+      final controller = AppController(api: DouyinWebApi(client: client));
+      await controller.init();
+      addTearDown(controller.dispose);
+
+      expect(await controller.toggleLike(_post), isFalse);
+      expect(controller.isLiked(_post), isFalse);
+      expect(controller.likedPosts, isEmpty);
+
+      final folder = await controller.createFolder('稍后看');
+      expect(await controller.toggleSave(_post), isFalse);
+      expect(controller.isSaved(_post), isFalse);
+      expect(controller.savedPosts, isEmpty);
+      expect(controller.isInFolder(folder.id, _post.id), isFalse);
+
+      expect(await controller.toggleAuthorFollow(_post.author.id), isFalse);
+      expect(controller.isFollowingAuthor(_post.author.id), isFalse);
+
+      final restart = await _controller();
+      expect(restart.isLiked(_post), isFalse);
+      expect(restart.savedPosts, isEmpty);
+      expect(restart.isFollowingAuthor(_post.author.id), isFalse);
     });
   });
 }

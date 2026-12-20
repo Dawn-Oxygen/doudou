@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/video_post.dart';
+import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/post_feed_page.dart';
@@ -30,6 +31,8 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
   late int _index;
   bool _landscape = false;
   String? _lastDynamicPostId;
+  VideoPreloader? _preloader;
+  bool _preloadScheduled = false;
 
   @override
   void initState() {
@@ -39,7 +42,29 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final api = AppScope.of(context).api;
+    if (_preloader?.api == api) return;
+    _preloader?.dispose();
+    _preloader = VideoPreloader(api: api);
+  }
+
+  void _schedulePreload() {
+    final preloader = _preloader;
+    if (preloader == null || widget.posts.isEmpty || _preloadScheduled) return;
+    _preloadScheduled = true;
+    final index = _index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _preloadScheduled = false;
+      if (!mounted) return;
+      preloader.update(widget.posts, index);
+    });
+  }
+
+  @override
   void dispose() {
+    _preloader?.dispose();
     if (_landscape) {
       unawaited(
         SystemChrome.setPreferredOrientations(DeviceOrientation.values),
@@ -112,6 +137,7 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
       );
     }
     _syncDynamicColor(context);
+    _schedulePreload();
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
@@ -128,6 +154,7 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
                 post: widget.posts[index],
                 active: index == _index,
                 onCompleted: _playNext,
+                preloader: _preloader,
               ),
             ),
             SafeArea(
@@ -154,7 +181,7 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
                             ?.copyWith(
                               color: AppTheme.onOverlay,
                               shadows: const [
-                                Shadow(color: Colors.black54, blurRadius: 4),
+                                Shadow(color: AppTheme.overlayScrim, blurRadius: 4),
                               ],
                             ),
                       ),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
+import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -25,11 +26,35 @@ class _HomeScreenState extends State<HomeScreen> {
   int _currentPage = 0;
   bool _followingTab = false;
   String? _lastDynamicPostId;
+  VideoPreloader? _preloader;
+  bool _preloadScheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final api = AppScope.of(context).api;
+    if (_preloader?.api == api) return;
+    _preloader?.dispose();
+    _preloader = VideoPreloader(api: api);
+  }
 
   @override
   void dispose() {
+    _preloader?.dispose();
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _schedulePreload(List<VideoPost> posts) {
+    final preloader = _preloader;
+    if (preloader == null || posts.isEmpty || _preloadScheduled) return;
+    _preloadScheduled = true;
+    final index = _currentPage;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _preloadScheduled = false;
+      if (!mounted) return;
+      preloader.update(posts, index);
+    });
   }
 
   void _switchTab(bool following) {
@@ -73,6 +98,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final controller = AppScope.of(context);
     final posts = _postsFor(controller);
     _syncDynamicColor(controller, posts);
+    _schedulePreload(posts);
     if (_followingTab &&
         controller.hasCookie &&
         !controller.followingLoaded &&
@@ -108,6 +134,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 active:
                     index == _currentPage && controller.navigationIndex == 0,
                 onCompleted: _playNext,
+                preloader: _preloader,
               ),
             ),
           if (controller.preferences.immersiveMode)
@@ -346,7 +373,7 @@ class _HomeScreenState extends State<HomeScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [AppTheme.overlayScrim, Colors.transparent],
+            colors: [AppTheme.overlayScrim, AppTheme.transparent],
           ),
         ),
         child: SafeArea(
@@ -387,7 +414,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         onSelectionChanged: (selection) =>
                             _switchTab(selection.first),
                         style: SegmentedButton.styleFrom(
-                          backgroundColor: Colors.transparent,
+                          backgroundColor: AppTheme.transparent,
                           foregroundColor: AppTheme.onOverlayVariant,
                           selectedBackgroundColor: accent.primary,
                           selectedForegroundColor: accent.onPrimary,
@@ -438,7 +465,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: AppTheme.onOverlayVariant,
                       shadows: const [
-                        Shadow(color: Colors.black54, blurRadius: 3),
+                        Shadow(color: AppTheme.overlayScrim, blurRadius: 3),
                       ],
                     ),
                   ),
@@ -540,7 +567,7 @@ class _ImportVideoSheetState extends State<_ImportVideoSheet> {
                 tooltip: '从剪贴板粘贴',
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
               ),
             ),
           ),

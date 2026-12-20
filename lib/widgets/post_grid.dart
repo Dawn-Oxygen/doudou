@@ -113,13 +113,13 @@ class PostGridCard extends StatelessWidget {
       key: ValueKey('post_${post.id}_action'),
       onTap: open,
       onLongPress: onLongPress,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
               child: ColoredBox(
                 color: colors.surfaceContainerHigh,
                 child: Stack(
@@ -138,7 +138,7 @@ class PostGridCard extends StatelessWidget {
                             end: Alignment.topCenter,
                             colors: [
                               AppTheme.overlayScrimStrong,
-                              Colors.transparent,
+                              AppTheme.transparent,
                             ],
                           ),
                         ),
@@ -173,17 +173,17 @@ class PostGridCard extends StatelessWidget {
                           const Icon(
                             Icons.favorite_rounded,
                             size: 13,
-                            color: Colors.white,
+                            color: AppTheme.onOverlay,
                           ),
                           const SizedBox(width: 3),
                           Text(
                             formatCount(post.likeCount),
                             style: Theme.of(context).textTheme.labelSmall
                                 ?.copyWith(
-                                  color: Colors.white,
+                                  color: AppTheme.onOverlay,
                                   shadows: const [
                                     Shadow(
-                                      color: Colors.black54,
+                                      color: AppTheme.overlayScrim,
                                       blurRadius: 3,
                                     ),
                                   ],

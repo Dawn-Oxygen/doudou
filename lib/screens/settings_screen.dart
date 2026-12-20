@@ -543,7 +543,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     controller.connectionLabel,
                     style: theme.textTheme.titleSmall?.copyWith(
                       color: colors.primary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -618,7 +618,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Text(
                           controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
                           style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
@@ -886,7 +886,7 @@ class _SettingsSection extends StatelessWidget {
                       height: 36,
                       decoration: BoxDecoration(
                         color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                       ),
                       child: Icon(
                         icon,
@@ -928,7 +928,7 @@ class _StatusBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: error ? colors.errorContainer : colors.tertiaryContainer,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
       ),
       child: IconTheme.merge(
         data: IconThemeData(color: foreground),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/remote_collection.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/ui_kit.dart';
 import 'remote_posts_screen.dart';
@@ -245,7 +246,7 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
                       child: Row(
                         children: [
                           ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                             child: SizedBox(
                               width: 64,
                               height: 64,

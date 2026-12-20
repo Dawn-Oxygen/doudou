@@ -49,7 +49,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: AppTheme.mediaSurface,
       body: Stack(
         children: [
           PageView.builder(
@@ -78,7 +78,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                   errorBuilder: (_, _, _) => const Center(
                     child: Icon(
                       Icons.broken_image_outlined,
-                      color: Colors.white38,
+                      color: AppTheme.onOverlayDisabled,
                       size: 48,
                     ),
                   ),
@@ -98,7 +98,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen> {
                     IconButton(
                       onPressed: () => Navigator.of(context).maybePop(),
                       icon: const Icon(Icons.close_rounded),
-                      color: Colors.white,
+                      color: AppTheme.onOverlay,
                       tooltip: '关闭',
                     ),
                     const Spacer(),

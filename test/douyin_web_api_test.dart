@@ -1245,4 +1245,371 @@ void main() {
     final form = Uri.splitQueryString(request.body);
     expect(jsonDecode(form['sec_user_ids']!), ['sec-1', 'sec-2']);
   });
+
+  test('点赞写请求带 CSRF 降档头、成套公共参数且业务参数在表单', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/commit/item/digg/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie(
+      'ttwid=user-ttwid; sessionid=user-session; msToken=user-ms',
+    );
+
+    await api.likePost('7372484719360687401', true);
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/item/digg/',
+    );
+    expect(request.method, 'POST');
+    expect(request.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    expect(request.url.queryParameters.containsKey('aweme_id'), isFalse);
+    expect(request.url.queryParameters['version_code'], '190500');
+    expect(request.url.queryParameters['version_name'], '19.5.0');
+    expect(request.url.queryParameters['screen_width'], '1536');
+    expect(request.url.queryParameters['screen_height'], '864');
+    expect(request.url.queryParameters['cpu_core_num'], '16');
+    expect(request.url.queryParameters.containsKey('update_version_code'), isFalse);
+    expect(request.url.queryParameters['a_bogus'], isNotEmpty);
+    expect(Uri.splitQueryString(request.body), {
+      'aweme_id': '7372484719360687401',
+      'item_type': '0',
+      'type': '1',
+    });
+  });
+
+  test('取消点赞走 multi 接口，失败时回退旧 digg 接口', () async {
+    final captured = <http.Request>[];
+    var multiCalls = 0;
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/cancel/item/digg/multi/') {
+        multiCalls += 1;
+        if (multiCalls == 1) return _json({'status_code': 8});
+        return _json({'status_code': 0});
+      }
+      if (request.url.path == '/aweme/v1/web/commit/item/digg/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.likePost('7372484719360687401', false);
+    final multi = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/cancel/item/digg/multi/',
+    );
+    expect(multi.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    final multiForm = Uri.splitQueryString(multi.body);
+    expect(multiForm['aweme_ids'], '7372484719360687401');
+    expect(multiForm['item_type_map'], '{"7372484719360687401":0}');
+    final fallback = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/item/digg/',
+    );
+    expect(Uri.splitQueryString(fallback.body)['type'], '0');
+
+    captured.clear();
+    await api.likePost('7372484719360687401', false);
+    expect(
+      captured.where(
+        (request) => request.url.path == '/aweme/v1/web/commit/item/digg/',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('收藏参数放 query 且请求体为空，首选接口失败时回退 aweme/collect', () async {
+    final captured = <http.Request>[];
+    var commitCalls = 0;
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/commit/item/collect/') {
+        commitCalls += 1;
+        if (commitCalls == 1) return http.Response('', 200);
+        return _json({'status_code': 0});
+      }
+      if (request.url.path == '/aweme/v1/web/aweme/collect/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.collectPost('7372484719360687401', true);
+    final commit = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/item/collect/',
+    );
+    expect(commit.method, 'POST');
+    expect(commit.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    expect(commit.url.queryParameters['aweme_id'], '7372484719360687401');
+    expect(commit.url.queryParameters['action'], '1');
+    expect(commit.body, isEmpty);
+    final fallback = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/aweme/collect/',
+    );
+    expect(fallback.method, 'POST');
+    expect(fallback.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    expect(fallback.url.queryParameters['aweme_id'], '7372484719360687401');
+    expect(fallback.url.queryParameters['action'], '1');
+    expect(fallback.body, isEmpty);
+
+    captured.clear();
+    await api.collectPost('7372484719360687401', false);
+    final cancel = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/item/collect/',
+    );
+    expect(cancel.url.queryParameters['action'], '0');
+  });
+
+  test('关注先解析数字 uid 再提交表单，并缓存 uid', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/user/profile/other/') {
+        return _json({
+          'status_code': 0,
+          'user': {'uid': '123456789', 'sec_uid': 'sec-author'},
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/commit/follow/user/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.followAuthor('', 'sec-author', true);
+    final profile = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/user/profile/other/',
+    );
+    expect(profile.url.queryParameters['sec_user_id'], 'sec-author');
+    final follow = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/follow/user/',
+    );
+    expect(follow.method, 'POST');
+    expect(follow.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    expect(follow.url.queryParameters.containsKey('sec_user_id'), isFalse);
+    expect(Uri.splitQueryString(follow.body), {
+      'user_id': '123456789',
+      'type': '1',
+    });
+
+    captured.clear();
+    await api.followAuthor('', 'sec-author', false);
+    expect(
+      captured.where(
+        (request) => request.url.path == '/aweme/v1/web/user/profile/other/',
+      ),
+      isEmpty,
+    );
+    expect(Uri.splitQueryString(captured.single.body)['type'], '0');
+  });
+
+  test('关注解析不到对方 uid 时抛出明确错误', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/user/profile/other/') {
+        return _json({'status_code': 0, 'user': <String, Object?>{}});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await expectLater(
+      api.followAuthor('', 'sec-missing', true),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'FOLLOW_TARGET_MISSING',
+        ),
+      ),
+    );
+  });
+
+  test('写接口空响应视为未确认，并识别风控响应头', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      calls += 1;
+      if (calls == 1) {
+        return http.Response('', 200);
+      }
+      return http.Response(
+        '',
+        200,
+        headers: {'x-tt-verify-passport-decision': 'verify'},
+      );
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await expectLater(
+      api.likePost('7372484719360687401', true),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'WRITE_UNCONFIRMED',
+        ),
+      ),
+    );
+    await expectLater(
+      api.likePost('7372484719360687401', true),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.message,
+          'message',
+          contains('人机验证'),
+        ),
+      ),
+    );
+  });
+
+  test('拉取私信动态表情策略配置并解析筛选可用表情', () async {
+    late http.Request captured;
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response('', 200, headers: {'set-cookie': 'ttwid=tt'});
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/im/strategy/config') {
+        captured = request;
+        return _json({
+          'status_code': 0,
+          'interactive_resource_config': {
+            '互动表情-26常规（新-0902）': {
+              'interactive_resources': [
+                {
+                  'display_name': '续火花',
+                  'static_url': 'https://example.com/xuhuohua.png',
+                  'static_type': 'png',
+                  'animate_url': 'https://example.com/xuhuohua.png',
+                  'animate_type': 'png',
+                  'width': 100,
+                  'height': 100,
+                  'resource_type': 4,
+                  'version': 2,
+                  'biz_type': 1,
+                  'extra': {'light_interaction': '续火花'},
+                },
+                {
+                  'display_name': '续火花',
+                  'static_url': 'https://example.com/duplicate.png',
+                  'width': 100,
+                  'height': 100,
+                  'resource_type': 4,
+                  'version': 1,
+                  'biz_type': 1,
+                },
+                {
+                  'display_name': '摇骰子',
+                  'static_url': 'https://example.com/shaizi.png',
+                  'static_type': 'png',
+                  'animate_url': 'https://example.com/shaizi.webp',
+                  'animate_type': 'webp',
+                  'width': 100,
+                  'height': 100,
+                  'resource_type': 5,
+                  'version': 2,
+                  'biz_type': 1,
+                  'extra': {'light_interaction': '摇骰子-轻互动能力'},
+                },
+                {
+                  'display_name': '过期表情',
+                  'static_url': 'https://example.com/expired.png',
+                  'width': 100,
+                  'height': 100,
+                  'resource_type': 4,
+                  'version': 1,
+                  'biz_type': 1,
+                  'visible_start_time': 1,
+                  'visible_end_time': 2,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    final emojis = await api.fetchDynamicEmojis(force: true);
+    expect(
+      emojis.map((emoji) => emoji.displayName),
+      ['续火花', '摇骰子'],
+    );
+    expect(captured.url.path, '/aweme/v1/web/im/strategy/config');
+    expect(
+      captured.url.queryParameters['scenes'],
+      '["interactive_resources"]',
+    );
+    expect(captured.url.queryParameters['app_id'], '1128');
+    expect(captured.url.queryParameters['aid'], '1128');
+    expect(captured.url.queryParameters['version_code'], '170400');
+    expect(captured.url.queryParameters['version_name'], '17.4.0');
+    expect(
+      captured.url.queryParameters['publish_video_strategy_type'],
+      '2',
+    );
+    expect(captured.url.queryParameters['device_platform'], 'webapp');
+    expect(captured.url.queryParameters['a_bogus'], isNotEmpty);
+
+    final first = emojis.first;
+    expect(first.category, '互动表情-26常规（新-0902）');
+    expect(first.isAvailableAt(DateTime(2026, 12, 20)), isTrue);
+    final content = first.toMessageContent();
+    expect(content['aweType'], 507);
+    expect(content['display_name'], '续火花');
+    expect(content['image_type'], 'png');
+    expect(content['resource_type'], 4);
+    expect(content['version'], 2);
+    expect(content['biz_type'], 1);
+    expect(content['extra'], {'light_interaction': '续火花'});
+    final url = content['url'] as Map<String, Object?>;
+    expect(url['uri'], 'https://example.com/xuhuohua.png');
+    expect(url['url_list'], ['https://example.com/xuhuohua.png']);
+
+    final second = emojis.last.toMessageContent();
+    expect(second['image_type'], 'webp');
+    expect((second['extra'] as Map)['light_interaction'], '摇骰子-轻互动能力');
+    final secondUrl = second['url'] as Map<String, Object?>;
+    expect(secondUrl['url_list'], [
+      'https://example.com/shaizi.png',
+      'https://example.com/shaizi.webp',
+    ]);
+  });
 }

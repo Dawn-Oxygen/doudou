@@ -280,7 +280,7 @@ class _FoldedChatsEntry extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final unread = controller.foldedUnread;
     return Material(
-      color: Colors.transparent,
+      color: AppTheme.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
         onTap: () => Navigator.of(context).push(
@@ -295,7 +295,7 @@ class _FoldedChatsEntry extends StatelessWidget {
                 height: 50,
                 decoration: BoxDecoration(
                   color: colors.secondaryContainer,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
                 ),
                 child: Icon(
                   Icons.folder_special_rounded,
@@ -428,7 +428,7 @@ class _ConversationTileState extends State<_ConversationTile> {
         : conversation.avatar;
     final last = conversation.lastMessage;
     return Material(
-      color: Colors.transparent,
+      color: AppTheme.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
         onTap: () async {
@@ -449,7 +449,7 @@ class _ConversationTileState extends State<_ConversationTile> {
                       border: Border.all(
                         color: conversation.unread > 0
                             ? colors.primary
-                            : Colors.transparent,
+                            : AppTheme.transparent,
                         width: 2,
                       ),
                     ),

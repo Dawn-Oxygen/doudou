@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 import '../models/danmaku.dart';
 
 /// 视频弹幕浮层。
@@ -113,13 +115,13 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
           overflow: TextOverflow.visible,
           softWrap: false,
           style: TextStyle(
-            color: Colors.white,
+            color: AppTheme.onOverlay,
             fontSize: widget.fontSize,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
             height: 1.2,
             shadows: const [
-              Shadow(color: Colors.black87, blurRadius: 3),
-              Shadow(color: Colors.black54, blurRadius: 6),
+              Shadow(color: AppTheme.overlayScrimStrong, blurRadius: 3),
+              Shadow(color: AppTheme.overlayScrim, blurRadius: 6),
             ],
           ),
         ),

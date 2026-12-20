@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:doudou/models/app_preferences.dart';
 import 'package:doudou/models/video_post.dart';
 import 'package:doudou/services/douyin_web_api.dart';
+import 'package:doudou/services/video_preloader.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/widgets/video_surface.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +39,7 @@ class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
   final disposed = <int>[];
   final positions = <int, Duration>{};
   bool autoInitialize = true;
+  int failPlays = 0;
   int positionReads = 0;
   Size videoSize = const Size(1920, 1080);
 
@@ -79,6 +81,10 @@ class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
   @override
   Future<void> play(int playerId) async {
     calls.add(('play', playerId, null));
+    if (failPlays > 0) {
+      failPlays -= 1;
+      throw Exception('autoplay blocked');
+    }
   }
 
   @override
@@ -246,6 +252,7 @@ void main() {
       AppPreferences? preferences,
       bool active = true,
       VideoPost post = _post,
+      VideoPreloader? preloader,
       double textScale = 1,
       VoidCallback? onCompleted,
     }) async {
@@ -263,6 +270,7 @@ void main() {
               body: VideoSurface(
                 post: post,
                 active: active,
+                preloader: preloader,
                 onCompleted: onCompleted,
               ),
             ),
@@ -910,6 +918,91 @@ void main() {
       await tester.tap(find.byType(SwitchListTile).first);
       await tester.pumpAndSettle();
       expect(_player(tester).value.volume, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest(
+      '浏览器拦截有声自动播放时静音起播，再次点击恢复声音',
+      (tester) async {
+        platform.failPlays = 1;
+        await pumpSurface(tester);
+        final player = _player(tester);
+        expect(player.value.isPlaying, isTrue);
+        expect(player.value.volume, 0);
+        expect(find.text('浏览器限制了有声自动播放，点击视频即可恢复声音'), findsOneWidget);
+
+        await _tapSurface(tester);
+        expect(player.value.isPlaying, isFalse);
+        expect(player.value.volume, 0);
+
+        await _tapSurface(tester);
+        expect(player.value.isPlaying, isTrue);
+        expect(player.value.volume, 1);
+        expect(
+          platform.calls
+              .where((call) => call.$1 == 'volume')
+              .map((call) => call.$3),
+          containsAllInOrder([0.0, 1.0]),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    _surfaceTest('手动静音后切换播放源，新控制器继承静音', (tester) async {
+      await pumpSurface(tester);
+      final original = _player(tester);
+      await _openOptions(tester);
+      await tester.tap(find.byType(SwitchListTile).first);
+      await tester.pumpAndSettle();
+      expect(original.value.volume, 0);
+      await _closeOptions(tester);
+
+      await _openOptions(tester);
+      await tester.tap(find.text('切换播放源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('源 2'));
+      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      final replacement = _player(tester);
+      expect(replacement, isNot(same(original)));
+      expect(platform.disposed, [original.playerId]);
+      expect(replacement.value.volume, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('预加载器预热好的控制器可被直接接管', (tester) async {
+      final api = DouyinWebApi(
+        client: MockClient((_) async => http.Response('', 404)),
+      );
+      addTearDown(api.close);
+      final preloader = VideoPreloader(
+        api: api,
+        ahead: 1,
+        primeDuration: Duration.zero,
+      );
+      addTearDown(preloader.dispose);
+      final preloaded = VideoPost.fromSnapshot({
+        ..._post.toJson(),
+        'id': 'preloaded-post',
+        'videoUrl': 'https://video.example.test/preloaded.mp4',
+        'playUrls': ['https://video.example.test/preloaded.mp4'],
+      });
+      preloader.update([_post, preloaded], 0);
+      for (var i = 0; i < 50 && !preloader.isReady(preloaded.id); i++) {
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(preloader.isReady(preloaded.id), isTrue);
+      expect(platform.sources, hasLength(1));
+
+      await pumpSurface(tester, post: preloaded, preloader: preloader);
+      expect(preloader.entryCount, 0);
+      expect(platform.sources, hasLength(1));
+      final player = _player(tester);
+      expect(player.value.isInitialized, isTrue);
+      expect(player.value.isPlaying, isTrue);
+      expect(platform.sources[player.playerId]!.uri, preloaded.videoUrl);
       expect(tester.takeException(), isNull);
     });
   });

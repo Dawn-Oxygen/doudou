@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
@@ -217,11 +218,9 @@ class _AuthorScreenState extends State<AuthorScreen> {
               children: [
                 Container(
                   padding: const EdgeInsets.all(2.5),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: [Color(0xFF25F4EE), Color(0xFFFE2C55)],
-                    ),
+                    color: colors.primaryContainer,
                   ),
                   child: NetworkAvatar(url: _author.avatarUrl, size: 78),
                 ),
@@ -364,7 +363,7 @@ class _Stat extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
       child: Padding(
         padding: const EdgeInsets.only(right: 22, top: 2, bottom: 2),
         child: Column(
