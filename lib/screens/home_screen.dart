@@ -29,6 +29,10 @@ class _HomeScreenState extends State<HomeScreen> {
   VideoPreloader? _preloader;
   bool _preloadScheduled = false;
 
+  /// 「推荐」分段按钮的标签，用于识别双击位置。
+  final _recommendTabKey = GlobalKey();
+  DateTime? _lastRecommendTap;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -67,12 +71,44 @@ class _HomeScreenState extends State<HomeScreen> {
     if (following) AppScope.of(context).loadFollowingFeed();
   }
 
+  /// 双击「推荐」刷新推荐流：第一次点击仍走正常切换，第二次点击才触发。
+  void _handleRecommendPointerDown(PointerDownEvent event) {
+    final box =
+        _recommendTabKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    if (!rect.inflate(16).contains(event.position)) {
+      _lastRecommendTap = null;
+      return;
+    }
+    final now = DateTime.now();
+    final last = _lastRecommendTap;
+    if (last != null &&
+        now.difference(last) <= const Duration(milliseconds: 400)) {
+      _lastRecommendTap = null;
+      unawaited(_refreshRecommended());
+      return;
+    }
+    _lastRecommendTap = now;
+  }
+
+  Future<void> _refreshRecommended() async {
+    final controller = AppScope.of(context);
+    if (_followingTab || controller.loadingFeed) return;
+    unawaited(HapticFeedback.mediumImpact());
+    if (_pageController.hasClients) _pageController.jumpToPage(0);
+    setState(() {
+      _currentPage = 0;
+      _lastDynamicPostId = null;
+    });
+    await controller.loadFeed(force: true);
+    if (!mounted) return;
+    showAppSnackBar(context, controller.feedError ?? '推荐已刷新');
+  }
+
   List<VideoPost> _postsFor(AppController controller) {
     if (!_followingTab) return controller.posts;
-    if (controller.hasCookie) return controller.followingPosts;
-    return controller.posts
-        .where(controller.isFollowing)
-        .toList(growable: false);
+    return controller.followingPosts;
   }
 
   /// 自动连播：当前作品播完切到下一条；已在末尾时继续加载。
@@ -132,7 +168,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 key: ValueKey(posts[index].id),
                 post: posts[index],
                 active:
-                    index == _currentPage && controller.navigationIndex == 0,
+                    index == _currentPage &&
+                    (controller.navigationIndex == 0 ||
+                        controller.preferences.listenMode),
                 onCompleted: _playNext,
                 preloader: _preloader,
               ),
@@ -287,46 +325,12 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!controller.hasCookie) return _followingLoginState(controller);
       if (controller.loadingFollowing ||
           (!controller.followingLoaded && controller.followingError == null)) {
-        return Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(color: AppTheme.accent),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                '正在读取关注视频流…',
-                style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: AppTheme.onOverlayVariant),
-              ),
-            ],
-          ),
-        );
+        return const _HomeLoading(label: '正在读取关注视频流…');
       }
       return _emptyFollowing(controller);
     }
     if (controller.loadingFeed) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(
-              width: 28,
-              height: 28,
-              child: CircularProgressIndicator(color: AppTheme.accent),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '正在连接抖音…',
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: AppTheme.onOverlayVariant),
-            ),
-          ],
-        ),
-      );
+      return const _HomeLoading(label: '正在连接抖音…');
     }
     return Center(
       child: Padding(
@@ -398,30 +402,36 @@ class _HomeScreenState extends State<HomeScreen> {
                         icon: const Icon(Icons.tune_rounded),
                       ),
                     ),
-                    Material(
-                      color: AppTheme.overlaySurface,
-                      clipBehavior: Clip.antiAlias,
-                      shape: const StadiumBorder(
-                        side: BorderSide(color: AppTheme.overlayOutline),
-                      ),
-                      child: SegmentedButton<bool>(
-                        segments: const [
-                          ButtonSegment(value: true, label: Text('关注')),
-                          ButtonSegment(value: false, label: Text('推荐')),
-                        ],
-                        selected: {_followingTab},
-                        showSelectedIcon: false,
-                        onSelectionChanged: (selection) =>
-                            _switchTab(selection.first),
-                        style: SegmentedButton.styleFrom(
-                          backgroundColor: AppTheme.transparent,
-                          foregroundColor: AppTheme.onOverlayVariant,
-                          selectedBackgroundColor: accent.primary,
-                          selectedForegroundColor: accent.onPrimary,
-                          side: BorderSide.none,
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          visualDensity: VisualDensity.compact,
-                          textStyle: Theme.of(context).textTheme.labelLarge,
+                    Listener(
+                      onPointerDown: _handleRecommendPointerDown,
+                      child: Material(
+                        color: AppTheme.overlaySurface,
+                        clipBehavior: Clip.antiAlias,
+                        shape: const StadiumBorder(
+                          side: BorderSide(color: AppTheme.overlayOutline),
+                        ),
+                        child: SegmentedButton<bool>(
+                          segments: [
+                            const ButtonSegment(value: true, label: Text('关注')),
+                            ButtonSegment(
+                              value: false,
+                              label: Text('推荐', key: _recommendTabKey),
+                            ),
+                          ],
+                          selected: {_followingTab},
+                          showSelectedIcon: false,
+                          onSelectionChanged: (selection) =>
+                              _switchTab(selection.first),
+                          style: SegmentedButton.styleFrom(
+                            backgroundColor: AppTheme.transparent,
+                            foregroundColor: AppTheme.onOverlayVariant,
+                            selectedBackgroundColor: accent.primary,
+                            selectedForegroundColor: accent.onPrimary,
+                            side: BorderSide.none,
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            visualDensity: VisualDensity.compact,
+                            textStyle: Theme.of(context).textTheme.labelLarge,
+                          ),
                         ),
                       ),
                     ),
@@ -455,24 +465,49 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               ),
-              if (_followingTab &&
-                  !controller.hasCookie &&
-                  controller.posts.any(controller.isFollowing))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '未登录 · 显示本机关注作者的作品',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: AppTheme.onOverlayVariant,
-                      shadows: const [
-                        Shadow(color: AppTheme.overlayScrim, blurRadius: 3),
-                      ],
-                    ),
-                  ),
-                ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 首页加载态：Material 3 线性进度指示器（4dp 圆角轨道 + 主题强调色）。
+class _HomeLoading extends StatelessWidget {
+  const _HomeLoading({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = AppTheme.colorScheme(
+      AppScope.of(context).themeSeedColor,
+      Brightness.dark,
+    );
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 168,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppTheme.radiusXSmall),
+              child: LinearProgressIndicator(
+                minHeight: 4,
+                color: scheme.primary,
+                backgroundColor: AppTheme.onOverlay.withValues(alpha: .18),
+                semanticsLabel: label,
+              ),
+            ),
+          ),
+          const SizedBox(height: AppTheme.spaceLg),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: AppTheme.onOverlayVariant),
+          ),
+        ],
       ),
     );
   }

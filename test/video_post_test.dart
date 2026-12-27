@@ -151,6 +151,35 @@ void main() {
       expect(restored.isImagePost, isFalse);
     });
 
+    test('点赞、收藏与关注状态只读接口字段且不写入本地快照', () {
+      final json = _videoJson();
+      json['user_digged'] = 1;
+      json['collect_stat'] = 1;
+      json['author'] = {
+        ...Map<String, dynamic>.from(json['author'] as Map),
+        'follow_status': 2,
+      };
+
+      final post = VideoPost.fromDouyin(json);
+      expect(post.liked, isTrue);
+      expect(post.saved, isTrue);
+      expect(post.author.followStatus, 2);
+
+      final snapshot = post.toJson();
+      expect(snapshot.containsKey('liked'), isFalse);
+      expect(snapshot.containsKey('saved'), isFalse);
+      expect(
+        (snapshot['author'] as Map<String, dynamic>).containsKey(
+          'followStatus',
+        ),
+        isFalse,
+      );
+      final restored = VideoPost.fromSnapshot(snapshot);
+      expect(restored.liked, isFalse);
+      expect(restored.saved, isFalse);
+      expect(restored.author.followStatus, 0);
+    });
+
     test('图文作品使用 note 链接并保留图片列表', () {
       final post = VideoPost.fromDouyin({
         'aweme_id': '8888888888888888888',

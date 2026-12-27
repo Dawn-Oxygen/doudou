@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:doudou/app_routes.dart';
 import 'package:doudou/models/app_preferences.dart';
 import 'package:doudou/models/video_post.dart';
+import 'package:doudou/screens/author_screen.dart';
+import 'package:doudou/screens/search_screen.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/widgets/post_feed_page.dart';
+import 'package:doudou/widgets/video_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -28,6 +33,29 @@ const _post = VideoPost(
   location: '上海',
   musicTitle: '原声',
 );
+
+class _WriteApi extends DouyinWebApi {
+  _WriteApi()
+    : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  bool? lastLike;
+  bool failLike = false;
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  Future<VideoPage> fetchFeed({int count = 12}) async =>
+      const VideoPage(items: [], cursor: null, hasMore: false);
+
+  @override
+  Future<void> likePost(String awemeId, bool like) async {
+    lastLike = like;
+    if (failLike) {
+      throw const DouyinApiException('HTTP_403', '抖音拒绝了本次点赞测试');
+    }
+  }
+}
 
 Future<AppController> _pump(
   WidgetTester tester, {
@@ -86,6 +114,66 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('打开作者主页或搜索页时暂停视频，返回后恢复', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: MaterialApp(
+          navigatorObservers: [appRouteObserver],
+          home: const Scaffold(body: PostFeedPage(post: _post, active: true)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<VideoSurface>(find.byType(VideoSurface)).active,
+      isTrue,
+    );
+
+    // 点作者昵称进入作者主页。
+    await tester.tap(find.text('@作者'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthorScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<VideoSurface>(find.byType(VideoSurface, skipOffstage: false))
+          .active,
+      isFalse,
+    );
+    Navigator.of(tester.element(find.byType(AuthorScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<VideoSurface>(find.byType(VideoSurface)).active,
+      isTrue,
+    );
+
+    // 打开搜索页。
+    unawaited(showSearchScreen(tester.element(find.byType(PostFeedPage))));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<VideoSurface>(find.byType(VideoSurface, skipOffstage: false))
+          .active,
+      isFalse,
+    );
+    Navigator.of(tester.element(find.byType(SearchScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<VideoSurface>(find.byType(VideoSurface)).active,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('视频下方的作者、简介与原声使用白色文字', (tester) async {
     await _pump(tester, immersive: false);
 
@@ -101,6 +189,71 @@ void main() {
       ),
     );
     expect(description.style?.color, Colors.white);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('操作栏按服务端状态渲染，写失败提示原因且不产生本地收藏入口', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _WriteApi();
+    final controller = AppController(api: api);
+    await controller.init();
+    addTearDown(controller.dispose);
+    const post = VideoPost(
+      id: 'server-post',
+      description: '服务端互动状态',
+      author: VideoAuthor(
+        id: 'author',
+        uid: '12345',
+        nickname: '作者',
+        avatarUrl: '',
+        followStatus: 1,
+      ),
+      coverUrl: '',
+      videoUrl: '',
+      webUrl: 'https://www.douyin.com/video/server-post',
+      likeCount: 20,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 3,
+      duration: Duration(seconds: 10),
+      images: ['https://example.com/image.jpg'],
+      liked: true,
+      saved: true,
+    );
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(
+          home: Scaffold(body: PostFeedPage(post: post, active: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+    expect(find.text('20'), findsOneWidget, reason: '服务端计数已含点赞，不重复 +1');
+    expect(find.byIcon(Icons.bookmark_rounded), findsOneWidget);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.favorite_rounded));
+    await tester.pumpAndSettle();
+    expect(api.lastLike, isFalse);
+    expect(controller.isLiked(post), isFalse);
+    expect(find.text('19'), findsOneWidget);
+
+    api.failLike = true;
+    await tester.tap(find.byIcon(Icons.favorite_border_rounded));
+    await tester.pumpAndSettle();
+    expect(api.lastLike, isTrue);
+    expect(controller.isLiked(post), isFalse);
+    expect(find.text('19'), findsOneWidget);
+    expect(find.text('抖音拒绝了本次点赞测试'), findsOneWidget);
+
+    await tester.tap(find.text('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏到收藏夹'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -39,4 +39,37 @@ void main() {
     expect(result.length, 164);
     expect(result, expectedReply);
   });
+
+  test('signRequest 与 MyDouyin a_bogus 实现逐字节一致（含表单 body）', () {
+    const seq = [123, 456, 789, 321, 654, 987, 111, 222, 333, 444];
+    var index = 0;
+    int nextInt(int max) => seq[(index++) % seq.length] % max;
+    const webUa =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+    const expected =
+        'x705kwUJm2AjCd/tmCbDSHplrCjArTWyn0TKRxpPePYNLX0TyYNHsq72bKF64dmsvmp'
+        'ih917BDUFbxjPp4UcsKHpumkkuQ7W14VA98fLhqqmTFvQENjsewvzKwMN0b4q-5'
+        'VJiAR68UJogjnAhHQ8/QA9SKLKQb8BFpxykMTcE9BXZzyAL3nHPdtpKh4q';
+    final result = signer().signRequest(
+      'a=1&b=2',
+      'x=3&y=4',
+      webUa,
+      now: 1793923200000,
+      nextInt: nextInt,
+    );
+    expect(result, expected);
+    expect(result.length, 188);
+
+    index = 0;
+    final withoutBody = signer().signRequest(
+      'a=1&b=2',
+      '',
+      webUa,
+      now: 1793923200000,
+      nextInt: nextInt,
+    );
+    expect(withoutBody, isNot(result));
+    expect(withoutBody.length, 188);
+  });
 }

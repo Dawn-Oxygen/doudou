@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import 'app_routes.dart';
 import 'screens/home_screen.dart';
 import 'screens/live_screen.dart';
 import 'screens/messages_screen.dart';
@@ -30,6 +31,7 @@ class DoudouApp extends StatelessWidget {
           theme: AppTheme.light(seedColor: controller.themeSeedColor),
           darkTheme: AppTheme.dark(seedColor: controller.themeSeedColor),
           themeMode: controller.themeMode,
+          navigatorObservers: [appRouteObserver],
           scrollBehavior: const _DesktopDragScrollBehavior(),
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context).copyWith(

@@ -117,9 +117,8 @@ void main() {
 
     await tester.tap(find.byTooltip('搜索相关内容'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('需要登录'), findsNothing);
-    expect(find.text('搜索结果视频'), findsOneWidget);
-    expect(find.text('1 条'), findsOneWidget);
+    expect(find.textContaining('搜索“测试热点”需要登录'), findsOneWidget);
+    expect(find.text('搜索结果视频'), findsNothing);
   });
 
   testWidgets('可在榜单内连续切换上一条与下一条', (tester) async {

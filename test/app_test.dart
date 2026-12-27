@@ -98,7 +98,7 @@ void main() {
 
   group('$DoudouApp custom appearance', () {
     testWidgets(
-      'inline font change switches narrow theme controls without unbounded layout',
+      'narrow settings subpages apply text scale and grid density without overflow',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(320, 700);
@@ -118,46 +118,60 @@ void main() {
               MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
             );
         await tester.pumpAndSettle();
-        expect(
-          tester
-              .widget<SegmentedButton<ThemeMode>>(
-                find.byType(SegmentedButton<ThemeMode>),
-              )
-              .direction,
-          Axis.horizontal,
-        );
-        await Scrollable.ensureVisible(
-          tester.element(find.byKey(const ValueKey('settings_text_scale_130'))),
-          alignment: .9,
+
+        Finder detailScrollable(String category) => find
+            .descendant(
+              of: find.byKey(ValueKey('settings_detail_$category')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        Future<void> tapSetting(String category, String key) async {
+          final tile = find.byKey(ValueKey(key));
+          if (tile.evaluate().isEmpty) {
+            await tester.scrollUntilVisible(
+              tile,
+              160,
+              scrollable: detailScrollable(category),
+            );
+            await tester.pumpAndSettle();
+          }
+          await tester.ensureVisible(tile);
+          await tester.pumpAndSettle();
+          await tester.tap(tile);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        }
+
+        await tester.tap(
+          find.byKey(const ValueKey('settings_category_appearance')),
         );
         await tester.pumpAndSettle();
-        expect(find.byType(SegmentedButton<ThemeMode>), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('settings_text_scale_130')));
+        expect(find.text('外观设置'), findsOneWidget);
+        await tapSetting('appearance', 'settings_text_scale');
+        final scaleOption = find.byKey(
+          const ValueKey('settings_text_scale_130'),
+        );
+        await tester.ensureVisible(scaleOption);
         await tester.pumpAndSettle();
+        await tester.tap(scaleOption);
+        await tester.pumpAndSettle();
+        expect(controller.preferences.textScale, 1.3);
         expect(tester.takeException(), isNull);
-        final control = find.byType(SegmentedButton<ThemeMode>);
-        expect(
-          tester.widget<SegmentedButton<ThemeMode>>(control).direction,
-          Axis.vertical,
-        );
-        expect(tester.getSize(control).height, lessThan(300));
-        await tester.scrollUntilVisible(
-          find.byKey(const ValueKey('settings_grid_compact')),
-          200,
-          scrollable: find
-              .descendant(
-                of: find.byType(SettingsScreen),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
+        await tester.pageBack();
         await tester.pumpAndSettle();
-        await Scrollable.ensureVisible(
-          tester.element(find.byKey(const ValueKey('settings_grid_compact'))),
-          alignment: .5,
+
+        final layoutCategory = find.byKey(
+          const ValueKey('settings_category_layout'),
         );
+        await tester.ensureVisible(layoutCategory);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('settings_grid_compact')));
+        await tester.tap(layoutCategory);
+        await tester.pumpAndSettle();
+        await tapSetting('layout', 'settings_grid');
+        final gridOption = find.byKey(const ValueKey('settings_grid_compact'));
+        await tester.ensureVisible(gridOption);
+        await tester.pumpAndSettle();
+        await tester.tap(gridOption);
         await tester.pumpAndSettle();
         expect(controller.preferences.gridDensity, GridDensity.compact);
         expect(tester.takeException(), isNull);
@@ -200,7 +214,7 @@ void main() {
         );
         expect(scheme.surface, AppTheme.darkSurface);
         expect(MediaQuery.textScalerOf(context).scale(20), closeTo(39, .001));
-        expect(find.text('接口与设置'), findsOneWidget);
+        expect(find.text('设置'), findsOneWidget);
         await controller.resetPreferences();
         await tester.pumpAndSettle();
         context = tester.element(find.byType(SettingsScreen));
@@ -211,7 +225,7 @@ void main() {
           ColorScheme.fromSeed(seedColor: AppColor.blue.seed).primary,
         );
         expect(scheme.surface, AppTheme.lightSurface);
-        expect(find.text('接口与设置'), findsOneWidget);
+        expect(find.text('设置'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

@@ -1,20 +1,21 @@
 'use strict';
 
 // 同时托管 Flutter Web 构建与抖音同源代理。
-// 浏览器只访问 127.0.0.1，由此处为抖音请求补齐 Referer、Cookie 与媒体转发，
+// 浏览器只访问本服务（默认 0.0.0.0，支持局域网设备访问），由此处为抖音请求补齐 Referer、Cookie 与媒体转发，
 // 从而避开 ttwid、aweme 接口和视频 CDN 的 CORS 限制。
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 
 const ROOT = path.resolve(__dirname, '..', 'build', 'web');
 const PORT = Number(process.env.PORT || 8080);
-const HOST = '127.0.0.1';
+const HOST = process.env.HOST || '0.0.0.0';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-  '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
 let ttwid = '';
 let ttwidExpiry = 0;
@@ -46,7 +47,8 @@ function cors(res) {
   res.setHeader(
     'Access-Control-Expose-Headers',
     'Content-Length,Content-Range,Accept-Ranges,Location,x-douyin-cookies,x-ms-token,' +
-      'x-tt-verify-passport-decision,x-vc-bdturing-parameters',
+      'x-tt-verify-passport-decision,x-vc-bdturing-parameters,x-ware-csrf-token,' +
+      'bd-ticket-guard-server-data',
   );
 }
 
@@ -251,7 +253,13 @@ async function handleMedia(req, res, url) {
   stream.pipe(res);
 }
 
-async function handleApi(req, res, url) {
+async function handleApi(
+  req,
+  res,
+  url,
+  upstreamOrigin = 'https://www.douyin.com',
+  stripLength = 0,
+) {
   const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
   const userCookie = req.headers['x-douyin-cookie'] || '';
   const token = await ensureTtwid();
@@ -260,10 +268,34 @@ async function handleApi(req, res, url) {
   if (userCookie) cookies.push(userCookie);
   if (!userCookie.includes('ttwid=')) cookies.push(`ttwid=${token}`);
   if (msToken && !userCookie.includes('msToken=')) cookies.push(`msToken=${msToken}`);
+  // 搜索/写接口的验证码指纹要与客户端的 verifyFp 参数一致，缺失时补齐。
+  if (!userCookie.includes('s_v_web_id=')) {
+    const fp = url.searchParams.get('verifyFp') || url.searchParams.get('fp') || '';
+    if (fp) cookies.push(`s_v_web_id=${fp}`);
+  }
 
+  // 转发安全 SDK / 会话指纹相关请求头，漏掉会被抖音风控拦截。
+  const forwarded = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    const lower = name.toLowerCase();
+    if (
+      lower === 'x-tt-session-dtrait' ||
+      lower === 'uifid' ||
+      lower === 'x-secsdk-csrf-token' ||
+      lower === 'x-secsdk-csrf-request' ||
+      lower === 'x-secsdk-csrf-version' ||
+      lower.startsWith('bd-ticket-guard-')
+    ) {
+      if (value) forwarded[lower] = Array.isArray(value) ? value.join(', ') : value;
+    }
+  }
+
+  const referer =
+    req.headers['x-douyin-referer'] || 'https://www.douyin.com/?recommend=1';
   const headers = {
     'User-Agent': UA,
-    Referer: 'https://www.douyin.com/?recommend=1',
+    Referer: referer,
+    Origin: 'https://www.douyin.com',
     Accept: 'application/json, text/plain, */*',
     'Accept-Language': 'zh-CN,zh;q=0.9',
     'Accept-Encoding': 'identity',
@@ -273,16 +305,14 @@ async function handleApi(req, res, url) {
     'sec-fetch-dest': 'empty',
     'sec-ch-ua-platform': '"Windows"',
     'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua': '"Not/A)Brand";v="8", "Chromium";v="155", "Google Chrome";v="155"',
+    'sec-ch-ua': '"Not/A)Brand";v="8", "Chromium";v="130", "Google Chrome";v="130"',
     Cookie: cookies.join('; '),
+    ...forwarded,
   };
-  if (req.headers['x-secsdk-csrf-token']) {
-    headers['x-secsdk-csrf-token'] = req.headers['x-secsdk-csrf-token'];
-  }
   if (body !== undefined) {
     headers['Content-Type'] = req.headers['content-type'] || 'application/x-www-form-urlencoded';
   }
-  const upstream = await fetch(`https://www.douyin.com${req.url}`, {
+  const upstream = await fetch(`${upstreamOrigin}${req.url.slice(stripLength)}`, {
     method: req.method,
     headers,
     body,
@@ -293,7 +323,12 @@ async function handleApi(req, res, url) {
   cors(res);
   const issuedToken = upstream.headers.get('x-ms-token');
   if (issuedToken) res.setHeader('x-ms-token', issuedToken);
-  for (const name of ['x-tt-verify-passport-decision', 'x-vc-bdturing-parameters']) {
+  for (const name of [
+    'x-tt-verify-passport-decision',
+    'x-vc-bdturing-parameters',
+    'x-ware-csrf-token',
+    'bd-ticket-guard-server-data',
+  ]) {
     const value = upstream.headers.get(name);
     if (value) res.setHeader(name, value);
   }
@@ -480,7 +515,12 @@ async function handle(req, res) {
       await handleMedia(req, res, url);
       return;
     }
-    if (url.pathname.startsWith('/aweme/')) {
+    if (url.pathname.startsWith('/hj/')) {
+      // 写入接口在独立写入域 www-hj.douyin.com 上执行。
+      await handleApi(req, res, url, 'https://www-hj.douyin.com', '/hj'.length);
+      return;
+    }
+    if (url.pathname.startsWith('/aweme/') || url.pathname.startsWith('/service/')) {
       await handleApi(req, res, url);
       return;
     }
@@ -499,7 +539,9 @@ async function handle(req, res) {
     serveStatic(req, res, url);
   } catch (error) {
     if (
+      url.pathname.startsWith('/hj/') ||
       url.pathname.startsWith('/aweme/') ||
+      url.pathname.startsWith('/service/') ||
       url.pathname.startsWith('/imapi/') ||
       url.pathname.startsWith('/live/') ||
       url.pathname.startsWith('/passport/') ||
@@ -522,6 +564,17 @@ if (!fs.existsSync(path.join(ROOT, 'index.html'))) {
 http
   .createServer(handle)
   .listen(PORT, HOST, () => {
-    console.log(`抖抖 Web 预览：http://${HOST}:${PORT}`);
-    console.log('同源代理已启用：/aweme、/ttwid、/webid、/resolve、/media');
+    console.log(`抖抖 Web 预览：http://127.0.0.1:${PORT}`);
+    if (HOST === '0.0.0.0' || HOST === '::') {
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const item of list || []) {
+          if (item.family === 'IPv4' && !item.internal) {
+            console.log(`局域网访问：http://${item.address}:${PORT}`);
+          }
+        }
+      }
+    } else {
+      console.log(`监听地址：http://${HOST}:${PORT}`);
+    }
+    console.log('同源代理已启用：/aweme、/hj、/ttwid、/webid、/resolve、/media');
   });

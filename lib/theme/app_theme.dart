@@ -450,12 +450,21 @@ class AppTheme {
         trackGap: 3,
         circularTrackPadding: EdgeInsets.zero,
       ),
+      // M3 slider：4dp 圆角轨道、10dp 滑块与 20dp 状态层。
       sliderTheme: SliderThemeData(
         activeTrackColor: scheme.primary,
         inactiveTrackColor: scheme.surfaceContainerHighest,
+        secondaryActiveTrackColor: scheme.primary.withValues(alpha: .5),
         thumbColor: scheme.primary,
         overlayColor: scheme.primary.withValues(alpha: .12),
         trackHeight: 4,
+        trackShape: const RoundedRectSliderTrackShape(),
+        thumbShape: const RoundSliderThumbShape(
+          enabledThumbRadius: 10,
+          elevation: 0,
+          pressedElevation: 0,
+        ),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
       ),
       tooltipTheme: TooltipThemeData(
         decoration: BoxDecoration(

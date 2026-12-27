@@ -5,10 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
 
+import '../app_routes.dart';
 import '../models/video_post.dart';
 import '../screens/author_screen.dart';
-import '../screens/collection_screen.dart';
 import '../screens/music_screen.dart';
 import '../screens/topic_screen.dart';
 import '../screens/video_feed_screen.dart';
@@ -19,9 +20,10 @@ import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import 'comments_sheet.dart';
 import 'common.dart';
+import 'login_sheet.dart';
 import 'video_surface.dart';
 
-class PostFeedPage extends StatelessWidget {
+class PostFeedPage extends StatefulWidget {
   const PostFeedPage({
     super.key,
     required this.post,
@@ -40,47 +42,108 @@ class PostFeedPage extends StatelessWidget {
   final VideoPreloader? preloader;
 
   @override
+  State<PostFeedPage> createState() => _PostFeedPageState();
+}
+
+class _PostFeedPageState extends State<PostFeedPage> with RouteAware {
+  VideoPlayerController? _controller;
+  PageRoute<dynamic>? _observedRoute;
+
+  /// 页面被作者主页、搜索等新页面覆盖时为 true，覆盖期间暂停视频。
+  bool _routeCovered = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic> && route != _observedRoute) {
+      if (_observedRoute != null) appRouteObserver.unsubscribe(this);
+      _observedRoute = route;
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_observedRoute != null) appRouteObserver.unsubscribe(this);
+    super.dispose();
+  }
+
+  @override
+  void didPushNext() {
+    if (_routeCovered) return;
+    setState(() => _routeCovered = true);
+  }
+
+  @override
+  void didPopNext() {
+    if (!_routeCovered) return;
+    setState(() => _routeCovered = false);
+  }
+
+  void _handleControllerChanged(VideoPlayerController? controller) {
+    if (_controller == controller) return;
+    _controller = controller;
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
     final immersive = controller.preferences.immersiveMode;
+    final listening =
+        controller.preferences.listenMode && !widget.post.isImagePost;
     return Stack(
       fit: StackFit.expand,
       children: [
         VideoSurface(
-          post: post,
-          active: active,
-          onCompleted: onCompleted,
-          preloader: preloader,
+          post: widget.post,
+          active: widget.active && !_routeCovered,
+          onCompleted: widget.onCompleted,
+          preloader: widget.preloader,
+          onControllerChanged: _handleControllerChanged,
         ),
-        const IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  AppTheme.overlayScrim,
-                  AppTheme.transparent,
-                  AppTheme.transparent,
-                  AppTheme.overlayScrimStrong,
-                ],
-                stops: [0, .18, .48, 1],
+        if (!listening)
+          const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AppTheme.overlayScrim,
+                    AppTheme.transparent,
+                    AppTheme.transparent,
+                    AppTheme.overlayScrimStrong,
+                  ],
+                  stops: [0, .18, .48, 1],
+                ),
               ),
             ),
           ),
-        ),
-        Positioned(
-          left: 16,
-          right: immersive ? 16 : 92,
-          bottom: immersive ? 24 : 20,
-          child: _PostCaption(post: post, immersive: immersive),
-        ),
-        if (!immersive)
+        // 简介位于进度条之上；进度条单独贴紧视频底边全宽铺开（参考抖音）。
+        if (!listening)
+          Positioned(
+            left: 16,
+            right: immersive ? 16 : 92,
+            bottom: immersive ? 28 : 24,
+            child: _PostCaption(post: widget.post, immersive: immersive),
+          ),
+        if (!immersive && !listening)
           Positioned(
             right: 8,
-            bottom: 26,
-            child: _PostActions(post: post, controller: controller),
+            bottom: 28,
+            child: _PostActions(post: widget.post, controller: controller),
           ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: VideoProgressBar(controller: _controller),
+        ),
       ],
     );
   }
@@ -331,6 +394,9 @@ class _PostActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final liked = controller.isLiked(post);
+    final saved = controller.isSaved(post);
+    final following = controller.isFollowing(post);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -355,27 +421,18 @@ class _PostActions extends StatelessWidget {
               Positioned(
                 bottom: -11,
                 child: Material(
-                  color: controller.isFollowing(post)
-                      ? AppTheme.onOverlay
-                      : AppTheme.like,
+                  color: following ? AppTheme.onOverlay : AppTheme.like,
                   shape: const CircleBorder(),
                   child: InkWell(
-                    onTap: () async {
-                      final ok = await controller.toggleFollow(post);
-                      if (!ok && context.mounted) {
-                        showAppSnackBar(context, '已在本机关注，抖音同步失败');
-                      }
-                    },
+                    onTap: () => _toggleFollow(context),
                     customBorder: const CircleBorder(),
                     child: SizedBox(
                       width: 23,
                       height: 23,
                       child: Icon(
-                        controller.isFollowing(post) ? Icons.check : Icons.add,
+                        following ? Icons.check : Icons.add,
                         size: 17,
-                        color: controller.isFollowing(post)
-                            ? AppTheme.like
-                            : AppTheme.onOverlay,
+                        color: following ? AppTheme.like : AppTheme.onOverlay,
                       ),
                     ),
                   ),
@@ -385,19 +442,10 @@ class _PostActions extends StatelessWidget {
         ),
         const SizedBox(height: 23),
         _ActionButton(
-          icon: controller.isLiked(post)
-              ? Icons.favorite_rounded
-              : Icons.favorite_border_rounded,
-          label: formatCount(
-            post.likeCount + (controller.isLiked(post) ? 1 : 0),
-          ),
-          color: controller.isLiked(post) ? AppTheme.like : AppTheme.onOverlay,
-          onTap: () async {
-            final ok = await controller.toggleLike(post);
-            if (!ok && context.mounted) {
-              showAppSnackBar(context, '已在本机点赞，抖音同步失败');
-            }
-          },
+          icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+          label: formatCount(controller.likeCountOf(post)),
+          color: liked ? AppTheme.like : AppTheme.onOverlay,
+          onTap: () => _toggleLike(context),
         ),
         _ActionButton(
           icon: Icons.chat_bubble_rounded,
@@ -405,21 +453,10 @@ class _PostActions extends StatelessWidget {
           onTap: () => showCommentsSheet(context, post),
         ),
         _ActionButton(
-          icon: controller.isSaved(post)
-              ? Icons.bookmark_rounded
-              : Icons.bookmark_border_rounded,
-          label: controller.isSaved(post)
-              ? '已收藏'
-              : formatCount(post.collectCount),
-          color: controller.isSaved(post)
-              ? AppTheme.collect
-              : AppTheme.onOverlay,
-          onTap: () async {
-            final ok = await controller.toggleSave(post);
-            if (!ok && context.mounted) {
-              showAppSnackBar(context, '已在本机收藏，抖音同步失败');
-            }
-          },
+          icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+          label: saved ? '已收藏' : formatCount(post.collectCount),
+          color: saved ? AppTheme.collect : AppTheme.onOverlay,
+          onTap: () => _toggleSave(context),
         ),
         _ActionButton(
           icon: Icons.share_rounded,
@@ -434,6 +471,39 @@ class _PostActions extends StatelessWidget {
         const SizedBox(height: 2),
       ],
     );
+  }
+
+  Future<void> _toggleLike(BuildContext context) async {
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final ok = await controller.toggleLike(post);
+    if (!ok && context.mounted) {
+      showAppSnackBar(context, controller.interactionError ?? '点赞失败，请稍后重试');
+    }
+  }
+
+  Future<void> _toggleSave(BuildContext context) async {
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final ok = await controller.toggleSave(post);
+    if (!ok && context.mounted) {
+      showAppSnackBar(context, controller.interactionError ?? '收藏失败，请稍后重试');
+    }
+  }
+
+  Future<void> _toggleFollow(BuildContext context) async {
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final ok = await controller.toggleFollow(post);
+    if (!ok && context.mounted) {
+      showAppSnackBar(context, controller.interactionError ?? '关注失败，请稍后重试');
+    }
   }
 
   Future<void> _sharePost(BuildContext context) async {
@@ -504,6 +574,26 @@ class _PostActions extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              key: const ValueKey('post_more_listen'),
+              leading: Icon(
+                controller.preferences.listenMode
+                    ? Icons.headphones_rounded
+                    : Icons.headphones_outlined,
+              ),
+              title: Text(controller.preferences.listenMode ? '退出听视频' : '听视频'),
+              subtitle: const Text('关闭画面仅播放声音，切换页面也能继续听'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(
+                  controller.updatePreferences(
+                    controller.preferences.copyWith(
+                      listenMode: !controller.preferences.listenMode,
+                    ),
+                  ),
+                );
+              },
+            ),
             if (post.author.isUsable)
               ListTile(
                 leading: const Icon(Icons.person_outline_rounded),
@@ -528,19 +618,6 @@ class _PostActions extends StatelessWidget {
                   );
                 },
               ),
-            ListTile(
-              leading: const Icon(Icons.folder_special_outlined),
-              title: const Text('收藏到收藏夹'),
-              subtitle: Text(
-                AppScope.of(context).folders.isEmpty
-                    ? '新建一个收藏夹来整理作品'
-                    : '按主题整理已收藏的作品',
-              ),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _saveToFolder(context, post);
-              },
-            ),
             ListTile(
               leading: const Icon(Icons.auto_awesome_motion_outlined),
               title: const Text('查看更多相关推荐'),
@@ -592,78 +669,6 @@ class _PostActions extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _saveToFolder(BuildContext context, VideoPost post) async {
-    final controller = AppScope.of(context);
-    if (controller.folders.isEmpty) {
-      final folder = await showCreateFolderDialog(context, controller);
-      if (folder == null) return;
-      await controller.saveToFolder(folder.id, post);
-      if (context.mounted) {
-        showAppSnackBar(context, '已收藏到「${folder.name}」');
-      }
-      return;
-    }
-    final folderId = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                '收藏到收藏夹',
-                style: Theme.of(sheetContext).textTheme.titleMedium,
-              ),
-            ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final folder in controller.folders)
-                    ListTile(
-                      leading: const Icon(Icons.folder_outlined),
-                      title: Text(folder.name),
-                      subtitle: Text('${folder.postIds.length} 个作品'),
-                      trailing: controller.isInFolder(folder.id, post.id)
-                          ? const Icon(Icons.check_circle_rounded)
-                          : null,
-                      onTap: () => Navigator.pop(sheetContext, folder.id),
-                    ),
-                  ListTile(
-                    leading: const Icon(Icons.create_new_folder_outlined),
-                    title: const Text('新建收藏夹'),
-                    onTap: () => Navigator.pop(sheetContext, '__create__'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (folderId == null) return;
-    if (!context.mounted) return;
-    if (folderId == '__create__') {
-      final folder = await showCreateFolderDialog(context, controller);
-      if (folder == null) return;
-      await controller.saveToFolder(folder.id, post);
-      if (context.mounted) {
-        showAppSnackBar(context, '已收藏到「${folder.name}」');
-      }
-      return;
-    }
-    var folderName = '';
-    for (final item in controller.folders) {
-      if (item.id == folderId) folderName = item.name;
-    }
-    await controller.saveToFolder(folderId, post);
-    if (folderName.isNotEmpty && context.mounted) {
-      showAppSnackBar(context, '已收藏到「$folderName」');
-    }
   }
 
   Future<void> _downloadVideo(BuildContext context) async {

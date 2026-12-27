@@ -3,7 +3,9 @@ class VideoAuthor {
     required this.id,
     required this.nickname,
     required this.avatarUrl,
+    this.uid = '',
     this.uniqueId = '',
+    this.followStatus = 0,
     this.verified = false,
     this.signature = '',
     this.webUrl = '',
@@ -16,6 +18,12 @@ class VideoAuthor {
   final String id;
   final String nickname;
   final String avatarUrl;
+
+  /// 数字 user_id；关注接口只接受它，写入时无需再查主页。
+  final String uid;
+
+  /// 登录用户对该作者的关注状态：0 未关注，1 已关注，2 互关。
+  final int followStatus;
   final String uniqueId;
   final bool verified;
   final String signature;
@@ -27,12 +35,16 @@ class VideoAuthor {
 
   factory VideoAuthor.fromDouyin(Map<String, dynamic> json) {
     final stats = _map(json['stats']);
-    final secUid = _text(json['sec_uid'] ?? json['sec_user_id'] ?? json['uid']);
+    final secUid = _text(json['sec_uid'] ?? json['sec_user_id']);
+    final uid = _text(json['uid'] ?? json['user_id']);
+    final authorId = secUid.isNotEmpty ? secUid : uid;
     final nickname = _text(json['nickname']);
     final webUrl = _text(json['web_url']);
     return VideoAuthor(
-      id: secUid,
+      id: authorId,
+      uid: uid,
       nickname: nickname.isEmpty ? '抖音用户' : nickname,
+      followStatus: _int(json['follow_status']),
       avatarUrl: mediaUrl(
         json['avatar_thumb'] ??
             json['avatar_medium'] ??
@@ -46,7 +58,7 @@ class VideoAuthor {
       signature: _text(json['signature']),
       webUrl: webUrl.isNotEmpty
           ? webUrl
-          : (secUid.isEmpty ? '' : 'https://www.douyin.com/user/$secUid'),
+          : (authorId.isEmpty ? '' : 'https://www.douyin.com/user/$authorId'),
       followerCount: _int(json['follower_count'] ?? stats['follower_count']),
       followingCount: _int(json['following_count'] ?? stats['following_count']),
       totalLikes: _int(json['total_favorited'] ?? stats['total_digg']),
@@ -60,6 +72,7 @@ class VideoAuthor {
     'id': id,
     'nickname': nickname,
     'avatarUrl': avatarUrl,
+    'uid': uid,
     'uniqueId': uniqueId,
     'verified': verified,
     'signature': signature,
@@ -75,6 +88,7 @@ class VideoAuthor {
       id: _text(json['id']),
       nickname: _text(json['nickname']),
       avatarUrl: _text(json['avatarUrl']),
+      uid: _text(json['uid']),
       uniqueId: _text(json['uniqueId']),
       verified: json['verified'] == true,
       signature: _text(json['signature']),
@@ -133,6 +147,8 @@ class VideoPost {
     this.tags = const [],
     this.hashtags = const [],
     this.location = '',
+    this.liked = false,
+    this.saved = false,
   });
 
   final String id;
@@ -157,6 +173,12 @@ class VideoPost {
   final List<String> tags;
   final List<VideoTag> hashtags;
   final String location;
+
+  /// 当前登录用户是否已点赞（接口字段 `user_digged`）。
+  final bool liked;
+
+  /// 当前登录用户是否已收藏（接口字段 `collect_stat`）。
+  final bool saved;
 
   bool get isImagePost =>
       kind == 'images' || (videoUrl.isEmpty && images.isNotEmpty);
@@ -229,6 +251,8 @@ class VideoPost {
       tags: tags,
       hashtags: hashtags,
       location: _text(poi['poi_name'] ?? _map(json['location'])['name']),
+      liked: _int(json['user_digged']) == 1,
+      saved: _int(json['collect_stat']) == 1,
     );
   }
 

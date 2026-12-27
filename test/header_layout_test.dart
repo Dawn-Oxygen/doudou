@@ -34,4 +34,46 @@ void main() {
     expect(search.dx, greaterThan(screenWidth - 80));
     expect(segments.center.dx, closeTo(screenWidth / 2, 1));
   });
+
+  testWidgets('双击「推荐」重新拉取推荐流', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var feedCalls = 0;
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((request) async {
+          if (request.url.host == 'ttwid.bytedance.com') {
+            return http.Response(
+              '',
+              200,
+              headers: {'set-cookie': 'ttwid=test-ttwid; Path=/'},
+            );
+          }
+          if (request.url.host == 'mcs.zijieapi.com') {
+            return http.Response('{"e":0,"web_id":"webid-123"}', 200);
+          }
+          if (request.url.path == '/aweme/v1/web/tab/feed/') feedCalls += 1;
+          return http.Response('{}', 404);
+        }),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final before = feedCalls;
+    final recommend = find.text('推荐');
+    expect(recommend, findsOneWidget);
+    await tester.tap(recommend);
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(recommend);
+    await tester.pumpAndSettle();
+
+    expect(feedCalls, greaterThan(before));
+  });
 }

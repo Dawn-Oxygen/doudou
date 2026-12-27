@@ -4,13 +4,37 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/app_preferences.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
-import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/login_sheet.dart';
+
+/// 宽屏下设置采用左右分栏（参考 PiliPlus 的 SettingLayout）。
+const double _wideLayoutMinWidth = 840;
 
 Future<void> showSettingsScreen(BuildContext context) {
   return Navigator.of(context)
       .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
+}
+
+/// 设置分类：主页只展示分类入口，具体设置项放在二级页。
+enum SettingsCategory {
+  appearance('外观设置', '主题模式、主题颜色、动态取色、应用字号、沉浸模式', Icons.palette_outlined),
+  playback(
+    '播放设置',
+    '自动播放、自动连播、单条循环、记忆进度、默认倍速、画面适配',
+    Icons.play_circle_outline_rounded,
+  ),
+  layout('内容与布局', '启动页、网格密度、作品作者与时间', Icons.grid_view_outlined),
+  records('记录与隐私', '观看历史、搜索历史、恢复默认设置', Icons.history_rounded),
+  account('账号与登录', '扫码登录、Cookie 登录、退出登录', Icons.account_circle_outlined),
+  network('接口设置', '接口地址、连接测试、代理与签名说明', Icons.cloud_outlined),
+  maintenance('清理与维护', '刷新推荐流、屏蔽记录、播放进度', Icons.cleaning_services_outlined),
+  about('关于', '版本信息、使用说明、免责声明、抖音网页版', Icons.info_outline);
+
+  const SettingsCategory(this.title, this.subtitle, this.icon);
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
 }
 
 class SettingsScreen extends StatefulWidget {
@@ -21,19 +45,483 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  SettingsCategory _category = SettingsCategory.appearance;
+
+  void _openCategory(SettingsCategory category, {required bool wide}) {
+    if (wide) {
+      setState(() => _category = category);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsCategoryPage(category: category),
+      ),
+    );
+  }
+
+  Future<void> _openSettingsSearch({required bool wide}) async {
+    final entry = await Navigator.of(context).push<_SettingsSearchEntry>(
+      MaterialPageRoute<_SettingsSearchEntry>(
+        builder: (_) => const _SettingsSearchPage(),
+      ),
+    );
+    if (entry == null || !mounted) return;
+    if (wide) {
+      setState(() => _category = entry.category);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsCategoryPage(category: entry.category),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= _wideLayoutMinWidth;
+        final colors = Theme.of(context).colorScheme;
+        return Scaffold(
+          appBar: AppBar(title: Text(wide ? _category.title : '设置')),
+          body: wide
+              ? Row(
+                  children: [
+                    SizedBox(
+                      width: constraints.maxWidth * 0.4,
+                      child: _SettingsCategoryList(
+                        selected: _category,
+                        onTap: (category) =>
+                            _openCategory(category, wide: true),
+                        onSearch: () => _openSettingsSearch(wide: true),
+                      ),
+                    ),
+                    VerticalDivider(
+                      width: 1,
+                      thickness: 1,
+                      color: colors.outline.withValues(alpha: 0.1),
+                    ),
+                    Expanded(child: _SettingsDetail(category: _category)),
+                  ],
+                )
+              : _SettingsCategoryList(
+                  onTap: (category) => _openCategory(category, wide: false),
+                  onSearch: () => _openSettingsSearch(wide: false),
+                ),
+        );
+      },
+    );
+  }
+}
+
+/// 窄屏下的设置分类二级页。
+class SettingsCategoryPage extends StatelessWidget {
+  const SettingsCategoryPage({super.key, required this.category});
+
+  final SettingsCategory category;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(category.title)),
+      body: _SettingsDetail(category: category),
+    );
+  }
+}
+
+class _SettingsCategoryList extends StatelessWidget {
+  const _SettingsCategoryList({
+    this.selected,
+    required this.onTap,
+    required this.onSearch,
+  });
+
+  final SettingsCategory? selected;
+  final ValueChanged<SettingsCategory> onTap;
+  final VoidCallback onSearch;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final titleStyle = theme.textTheme.titleMedium!;
+    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
+      color: colors.outline,
+    );
+    return CustomScrollView(
+      key: const ValueKey('settings_list'),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Material(
+              color: colors.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(50),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                key: const ValueKey('settings_search'),
+                onTap: onSearch,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.search_rounded,
+                        size: 18,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '搜索',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        SliverList.list(
+          children: [
+            for (final category in SettingsCategory.values)
+              ListTile(
+                key: ValueKey('settings_category_${category.name}'),
+                tileColor: selected == category
+                    ? colors.onInverseSurface
+                    : null,
+                onTap: () => onTap(category),
+                leading: Icon(category.icon),
+                title: Text(category.title, style: titleStyle),
+                subtitle: Text(category.subtitle, style: subtitleStyle),
+              ),
+          ],
+        ),
+        SliverToBoxAdapter(
+          child: SizedBox(height: MediaQuery.paddingOf(context).bottom + 8),
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingsSearchEntry {
+  const _SettingsSearchEntry({
+    required this.id,
+    required this.category,
+    required this.title,
+    required this.keywords,
+  });
+
+  final String id;
+  final SettingsCategory category;
+  final String title;
+  final String keywords;
+}
+
+const _settingsSearchEntries = <_SettingsSearchEntry>[
+  _SettingsSearchEntry(
+    id: 'theme_mode',
+    category: SettingsCategory.appearance,
+    title: '主题模式',
+    keywords: '外观 浅色 深色 跟随系统 夜间 暗黑',
+  ),
+  _SettingsSearchEntry(
+    id: 'dynamic_color',
+    category: SettingsCategory.appearance,
+    title: '动态取色',
+    keywords: '主题色 封面 颜色 动态',
+  ),
+  _SettingsSearchEntry(
+    id: 'color',
+    category: SettingsCategory.appearance,
+    title: '主题颜色',
+    keywords: '配色 种子色 品牌色 绿色 红色 蓝色 紫色 主题色',
+  ),
+  _SettingsSearchEntry(
+    id: 'text_scale',
+    category: SettingsCategory.appearance,
+    title: '应用字号',
+    keywords: '字体 字号 大小 缩放 显示',
+  ),
+  _SettingsSearchEntry(
+    id: 'immersive_mode',
+    category: SettingsCategory.appearance,
+    title: '沉浸模式',
+    keywords: '全屏 隐藏 顶栏 导航 沉浸',
+  ),
+  _SettingsSearchEntry(
+    id: 'auto_play',
+    category: SettingsCategory.playback,
+    title: '自动播放',
+    keywords: '播放 自动',
+  ),
+  _SettingsSearchEntry(
+    id: 'auto_play_next',
+    category: SettingsCategory.playback,
+    title: '自动连播',
+    keywords: '连播 下一条 自动',
+  ),
+  _SettingsSearchEntry(
+    id: 'loop_playback',
+    category: SettingsCategory.playback,
+    title: '单条循环',
+    keywords: '循环 重复 单曲',
+  ),
+  _SettingsSearchEntry(
+    id: 'resume_playback',
+    category: SettingsCategory.playback,
+    title: '记忆播放进度',
+    keywords: '进度 续播 继续播放 记忆',
+  ),
+  _SettingsSearchEntry(
+    id: 'playback_speed',
+    category: SettingsCategory.playback,
+    title: '默认播放速度',
+    keywords: '倍速 速度',
+  ),
+  _SettingsSearchEntry(
+    id: 'video_fit',
+    category: SettingsCategory.playback,
+    title: '画面适配',
+    keywords: '比例 裁剪 填充 完整显示 画面',
+  ),
+  _SettingsSearchEntry(
+    id: 'startup',
+    category: SettingsCategory.layout,
+    title: '启动页',
+    keywords: '首页 我的 启动 初始',
+  ),
+  _SettingsSearchEntry(
+    id: 'grid',
+    category: SettingsCategory.layout,
+    title: '网格密度',
+    keywords: '网格 密度 列数 布局 卡片 紧凑 宽松',
+  ),
+  _SettingsSearchEntry(
+    id: 'show_post_details',
+    category: SettingsCategory.layout,
+    title: '显示作品作者与时间',
+    keywords: '作者 时间 作品 详情',
+  ),
+  _SettingsSearchEntry(
+    id: 'record_watch_history',
+    category: SettingsCategory.records,
+    title: '记录观看历史',
+    keywords: '记录 历史 观看 隐私',
+  ),
+  _SettingsSearchEntry(
+    id: 'record_search_history',
+    category: SettingsCategory.records,
+    title: '记录搜索历史',
+    keywords: '记录 历史 搜索 隐私',
+  ),
+  _SettingsSearchEntry(
+    id: 'reset_defaults',
+    category: SettingsCategory.records,
+    title: '恢复默认设置',
+    keywords: '重置 恢复 默认 还原',
+  ),
+  _SettingsSearchEntry(
+    id: 'scan_login',
+    category: SettingsCategory.account,
+    title: '扫码登录',
+    keywords: '登录 扫码 二维码 Cookie 账号',
+  ),
+  _SettingsSearchEntry(
+    id: 'cookie_login',
+    category: SettingsCategory.account,
+    title: 'Cookie 登录',
+    keywords: '登录 Cookie 账号 凭证',
+  ),
+  _SettingsSearchEntry(
+    id: 'logout',
+    category: SettingsCategory.account,
+    title: '退出登录',
+    keywords: '退出 登出 账号 注销',
+  ),
+  _SettingsSearchEntry(
+    id: 'base_url',
+    category: SettingsCategory.network,
+    title: '接口地址',
+    keywords: '接口 代理 地址 服务器 网络',
+  ),
+  _SettingsSearchEntry(
+    id: 'connect',
+    category: SettingsCategory.network,
+    title: '保存并测试连接',
+    keywords: '连接 测试 网络 接口 保存',
+  ),
+  _SettingsSearchEntry(
+    id: 'api_notes',
+    category: SettingsCategory.network,
+    title: '接口说明',
+    keywords: '接口 API 签名 a_bogus 风控 说明',
+  ),
+  _SettingsSearchEntry(
+    id: 'refresh_feed',
+    category: SettingsCategory.maintenance,
+    title: '刷新推荐流',
+    keywords: '刷新 推荐 首页 重新加载',
+  ),
+  _SettingsSearchEntry(
+    id: 'clear_hidden',
+    category: SettingsCategory.maintenance,
+    title: '清除屏蔽记录',
+    keywords: '清除 屏蔽 不感兴趣 黑名单',
+  ),
+  _SettingsSearchEntry(
+    id: 'clear_progress',
+    category: SettingsCategory.maintenance,
+    title: '清除播放进度',
+    keywords: '清除 播放进度 进度 观看',
+  ),
+  _SettingsSearchEntry(
+    id: 'open_douyin_web',
+    category: SettingsCategory.about,
+    title: '打开抖音网页版',
+    keywords: '抖音 网页版 官网 打开 网页',
+  ),
+  _SettingsSearchEntry(
+    id: 'help',
+    category: SettingsCategory.about,
+    title: '使用说明',
+    keywords: '帮助 说明 教程 代理 签名',
+  ),
+  _SettingsSearchEntry(
+    id: 'disclaimer',
+    category: SettingsCategory.about,
+    title: '第三方只读客户端',
+    keywords: '免责声明 声明 版权 协议 第三方 关于',
+  ),
+];
+
+class _SettingsSearchPage extends StatefulWidget {
+  const _SettingsSearchPage();
+
+  @override
+  State<_SettingsSearchPage> createState() => _SettingsSearchPageState();
+}
+
+class _SettingsSearchPageState extends State<_SettingsSearchPage> {
+  final _controller = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  List<_SettingsSearchEntry> get _results {
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return _settingsSearchEntries;
+    return _settingsSearchEntries
+        .where((entry) {
+          final haystack =
+              '${entry.title} ${entry.category.title} ${entry.category.subtitle} ${entry.keywords}'
+                  .toLowerCase();
+          return haystack.contains(query);
+        })
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final results = _results;
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 0,
+        title: TextField(
+          key: const ValueKey('settings_search_field'),
+          controller: _controller,
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          onChanged: (value) => setState(() => _query = value),
+          decoration: InputDecoration(
+            hintText: '搜索设置项',
+            prefixIcon: const Icon(Icons.search_rounded),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清空',
+                    onPressed: () {
+                      _controller.clear();
+                      setState(() => _query = '');
+                    },
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+            filled: false,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
+          ),
+        ),
+      ),
+      body: results.isEmpty
+          ? Center(
+              child: Text(
+                '没有找到相关设置',
+                key: const ValueKey('settings_search_empty'),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            )
+          : ListView.builder(
+              key: const ValueKey('settings_search_results'),
+              padding: const EdgeInsets.only(top: 4, bottom: 24),
+              itemCount: results.length,
+              itemBuilder: (context, index) {
+                final entry = results[index];
+                return ListTile(
+                  key: ValueKey('settings_search_result_${entry.id}'),
+                  leading: Icon(entry.category.icon),
+                  title: Text(entry.title, style: theme.textTheme.titleMedium),
+                  subtitle: Text(
+                    entry.category.title,
+                    style: theme.textTheme.labelMedium!.copyWith(
+                      color: colors.outline,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(context).pop(entry),
+                );
+              },
+            ),
+    );
+  }
+}
+
+class _SettingsDetail extends StatefulWidget {
+  const _SettingsDetail({required this.category});
+
+  final SettingsCategory category;
+
+  @override
+  State<_SettingsDetail> createState() => _SettingsDetailState();
+}
+
+class _SettingsDetailState extends State<_SettingsDetail> {
   final _baseUrlController = TextEditingController();
   final _cookieController = TextEditingController();
-  bool _initialized = false;
-  String? _error;
-  String? _success;
+  bool _baseUrlInitialized = false;
+  String? _baseUrlError;
+  String? _baseUrlSuccess;
   String? _cookieError;
   String? _cookieSuccess;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_initialized) return;
-    _initialized = true;
+    if (_baseUrlInitialized) return;
+    _baseUrlInitialized = true;
     _baseUrlController.text = AppScope.of(context).baseUrl;
   }
 
@@ -42,6 +530,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _baseUrlController.dispose();
     _cookieController.dispose();
     super.dispose();
+  }
+
+  Future<void> _connect() async {
+    setState(() {
+      _baseUrlError = null;
+      _baseUrlSuccess = null;
+    });
+    final controller = AppScope.of(context);
+    try {
+      final label = await controller.connect(baseUrl: _baseUrlController.text);
+      if (!mounted) return;
+      setState(() {
+        _baseUrlController.text = controller.baseUrl;
+        _baseUrlSuccess = '连接成功：$label';
+      });
+    } on DouyinApiException catch (error) {
+      if (mounted) setState(() => _baseUrlError = error.message);
+    } catch (_) {
+      if (mounted) setState(() => _baseUrlError = '无法连接接口，请检查地址与网络');
+    }
   }
 
   Future<void> _loginWithCookie() async {
@@ -70,26 +578,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await AppScope.of(context).logout();
     if (!mounted) return;
     setState(() => _cookieSuccess = '已退出 Cookie 登录，恢复匿名会话');
-  }
-
-  Future<void> _connect() async {
-    setState(() {
-      _error = null;
-      _success = null;
-    });
-    final controller = AppScope.of(context);
-    try {
-      final label = await controller.connect(baseUrl: _baseUrlController.text);
-      if (!mounted) return;
-      setState(() {
-        _baseUrlController.text = controller.baseUrl;
-        _success = '连接成功：$label';
-      });
-    } on DouyinApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } catch (_) {
-      if (mounted) setState(() => _error = '无法连接接口，请检查地址与网络');
-    }
   }
 
   Future<void> _resetPreferences() async {
@@ -123,790 +611,774 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showAppSnackBar(context, '已恢复默认设置');
   }
 
+  Future<void> _refreshFeed() async {
+    final controller = AppScope.of(context);
+    await controller.loadFeed(force: true);
+    if (!mounted) return;
+    showAppSnackBar(context, controller.feedError ?? '推荐流已刷新');
+  }
+
+  Future<void> _clearHidden() async {
+    await AppScope.of(context).clearHidden();
+    if (!mounted) return;
+    showAppSnackBar(context, '屏蔽记录已清空，推荐流将重新展示');
+  }
+
+  Future<void> _clearProgress() async {
+    await AppScope.of(context).clearAllProgress();
+    if (!mounted) return;
+    showAppSnackBar(context, '播放进度已清空');
+  }
+
+  Future<void> _openDouyinWeb() async {
+    final uri = Uri.parse('https://www.douyin.com');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
+    final items = switch (widget.category) {
+      SettingsCategory.appearance => _appearanceItems(controller),
+      SettingsCategory.playback => _playbackItems(controller),
+      SettingsCategory.layout => _layoutItems(controller),
+      SettingsCategory.records => _recordsItems(controller),
+      SettingsCategory.account => _accountItems(controller),
+      SettingsCategory.network => _networkItems(controller),
+      SettingsCategory.maintenance => _maintenanceItems(controller),
+      SettingsCategory.about => _aboutItems(context),
+    };
+    return ListView(
+      key: ValueKey('settings_detail_${widget.category.name}'),
+      padding: EdgeInsets.only(
+        top: 4,
+        bottom: MediaQuery.paddingOf(context).bottom + 24,
+      ),
+      children: items,
+    );
+  }
+
+  List<Widget> _appearanceItems(AppController controller) {
     final preferences = controller.preferences;
+    final colors = Theme.of(context).colorScheme;
+    return [
+      _SettingSelectItem<ThemeMode>(
+        key: const ValueKey('settings_theme_mode'),
+        icon: Icons.brightness_6_outlined,
+        title: '主题模式',
+        currentLabel: _themeModeLabel(controller.themeMode),
+        note: '采用 Material Design 3 色调，深色模式同样适用于视频流外的所有页面。',
+        value: controller.themeMode,
+        options: [
+          const _SettingOption(
+            value: ThemeMode.system,
+            id: 'system',
+            label: '跟随系统',
+          ),
+          const _SettingOption(
+            value: ThemeMode.light,
+            id: 'light',
+            label: '浅色',
+          ),
+          const _SettingOption(value: ThemeMode.dark, id: 'dark', label: '深色'),
+        ],
+        optionKeyPrefix: 'settings_theme_mode',
+        onSelected: controller.setThemeMode,
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_dynamic_color'),
+        icon: Icons.auto_awesome_rounded,
+        title: '动态取色',
+        subtitle: '根据当前播放视频的封面自动生成主题色；取色失败时回退到上面的主题颜色。',
+        value: preferences.dynamicColor,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(dynamicColor: value),
+        ),
+      ),
+      _SettingSelectItem<AppColor>(
+        key: const ValueKey('settings_color'),
+        icon: Icons.color_lens_outlined,
+        title: '主题颜色',
+        currentLabel: preferences.color.label,
+        value: preferences.color,
+        trailing: preferences.dynamicColor
+            ? Icon(Icons.color_lens_rounded, color: colors.primary)
+            : _ColorDot(color: preferences.color.seed, size: 20),
+        options: [
+          for (final color in AppColor.values)
+            _SettingOption(
+              value: color,
+              id: color.name,
+              label: color.label,
+              swatch: color.seed,
+            ),
+        ],
+        optionKeyPrefix: 'settings_color',
+        onSelected: (color) => controller.updatePreferences(
+          controller.preferences.copyWith(color: color),
+        ),
+      ),
+      _SettingSelectItem<double>(
+        key: const ValueKey('settings_text_scale'),
+        icon: Icons.format_size_rounded,
+        title: '应用字号',
+        currentLabel: '${(preferences.textScale * 100).round()}%',
+        note: '应用字号会叠加系统字号设置，不会替代系统的无障碍字号。',
+        value: preferences.textScale,
+        options: [
+          for (final scale in AppPreferences.textScales)
+            _SettingOption(
+              value: scale,
+              id: '${(scale * 100).round()}',
+              label: '${(scale * 100).round()}%',
+            ),
+        ],
+        optionKeyPrefix: 'settings_text_scale',
+        onSelected: (scale) => controller.updatePreferences(
+          controller.preferences.copyWith(textScale: scale),
+        ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_immersive_mode'),
+        icon: Icons.fullscreen_rounded,
+        title: '沉浸模式',
+        subtitle: '首页只保留视频标题，隐藏顶栏、操作按钮和底部导航；可用右上角按钮退出。',
+        value: preferences.immersiveMode,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(immersiveMode: value),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _playbackItems(AppController controller) {
+    final preferences = controller.preferences;
+    return [
+      _SettingSwitchItem(
+        key: const ValueKey('settings_auto_play'),
+        icon: Icons.play_circle_outline_rounded,
+        title: '自动播放',
+        subtitle: '进入作品或切换作品时自动播放。',
+        value: preferences.autoPlay,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(autoPlay: value),
+        ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_auto_play_next'),
+        icon: Icons.skip_next_rounded,
+        title: '自动连播',
+        subtitle: '播放结束后自动进入下一条作品。',
+        value: preferences.autoPlayNext,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(autoPlayNext: value),
+        ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_loop_playback'),
+        icon: Icons.repeat_rounded,
+        title: '单条循环',
+        subtitle: preferences.autoPlayNext
+            ? '自动连播已开启，当前不会单条循环。'
+            : '关闭后播完停留在本条作品，不会自动跳到下一条。',
+        value: preferences.loopPlayback,
+        onChanged: preferences.autoPlayNext
+            ? null
+            : (value) => controller.updatePreferences(
+                controller.preferences.copyWith(loopPlayback: value),
+              ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_resume_playback'),
+        icon: Icons.history_rounded,
+        title: '记忆播放进度',
+        subtitle: '重新打开作品时从上次观看位置继续播放。',
+        value: preferences.resumePlayback,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(resumePlayback: value),
+        ),
+      ),
+      _SettingSelectItem<double>(
+        key: const ValueKey('settings_playback_speed'),
+        icon: Icons.speed_rounded,
+        title: '默认播放速度',
+        currentLabel: '${preferences.playbackSpeed}×',
+        note: '这里只设置播放默认值；播放器默认有声，长按菜单仍可调整声音、倍速与播放源。',
+        value: preferences.playbackSpeed,
+        options: [
+          for (final speed in AppPreferences.playbackSpeeds)
+            _SettingOption(value: speed, id: '$speed', label: '$speed×'),
+        ],
+        optionKeyPrefix: 'settings_playback_speed',
+        onSelected: (speed) => controller.updatePreferences(
+          controller.preferences.copyWith(playbackSpeed: speed),
+        ),
+      ),
+      _SettingSelectItem<VideoFit>(
+        key: const ValueKey('settings_video_fit'),
+        icon: Icons.aspect_ratio_rounded,
+        title: '画面适配',
+        currentLabel: preferences.videoFit.label,
+        note: '智能适配会在手机竖屏里完整显示横屏视频，其余情况铺满屏幕；完整显示始终保留全部画面，裁剪填充则始终铺满。',
+        value: preferences.videoFit,
+        options: [
+          for (final fit in VideoFit.values)
+            _SettingOption(value: fit, id: fit.name, label: fit.label),
+        ],
+        optionKeyPrefix: 'settings_video_fit',
+        onSelected: (fit) => controller.updatePreferences(
+          controller.preferences.copyWith(videoFit: fit),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _layoutItems(AppController controller) {
+    final preferences = controller.preferences;
+    return [
+      _SettingSelectItem<StartupPage>(
+        key: const ValueKey('settings_startup'),
+        icon: Icons.start_rounded,
+        title: '启动页',
+        currentLabel: preferences.startupPage.label,
+        note: '下次启动应用时生效，不会立即切换当前页面。',
+        value: preferences.startupPage,
+        options: [
+          for (final page in StartupPage.values)
+            _SettingOption(value: page, id: page.name, label: page.label),
+        ],
+        optionKeyPrefix: 'settings_startup',
+        onSelected: (page) => controller.updatePreferences(
+          controller.preferences.copyWith(startupPage: page),
+        ),
+      ),
+      _SettingSelectItem<GridDensity>(
+        key: const ValueKey('settings_grid'),
+        icon: Icons.grid_view_rounded,
+        title: '网格密度',
+        currentLabel: preferences.gridDensity.label,
+        note: '作品网格按屏幕宽度自适应调整列数，密度决定卡片的宽松程度。',
+        value: preferences.gridDensity,
+        options: [
+          for (final density in GridDensity.values)
+            _SettingOption(
+              value: density,
+              id: density.name,
+              label: density.label,
+            ),
+        ],
+        optionKeyPrefix: 'settings_grid',
+        onSelected: (density) => controller.updatePreferences(
+          controller.preferences.copyWith(gridDensity: density),
+        ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_show_post_details'),
+        icon: Icons.person_outline_rounded,
+        title: '显示作品作者与时间',
+        value: preferences.showPostDetails,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(showPostDetails: value),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _recordsItems(AppController controller) {
+    final preferences = controller.preferences;
+    return [
+      _SettingSwitchItem(
+        key: const ValueKey('settings_record_watch_history'),
+        icon: Icons.history_toggle_off_rounded,
+        title: '记录观看历史',
+        subtitle: '关闭只停止新增，不删除已有观看记录，也不影响抖音端的记录。',
+        value: preferences.recordWatchHistory,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(recordWatchHistory: value),
+        ),
+      ),
+      _SettingSwitchItem(
+        key: const ValueKey('settings_record_search_history'),
+        icon: Icons.search_rounded,
+        title: '记录搜索历史',
+        subtitle: '关闭只停止新增，不删除已有搜索记录。',
+        value: preferences.recordSearchHistory,
+        onChanged: (value) => controller.updatePreferences(
+          controller.preferences.copyWith(recordSearchHistory: value),
+        ),
+      ),
+      _SettingActionItem(
+        key: const ValueKey('settings_reset_defaults'),
+        icon: Icons.settings_backup_restore_rounded,
+        title: '恢复默认设置',
+        subtitle:
+            '恢复启动页、播放设置、主题模式、颜色、字号、网格、作者与时间显示及记录开关；\n'
+            '不会更改 Cookie、接口、个人资料、收藏或已有历史。',
+        onTap: _resetPreferences,
+      ),
+    ];
+  }
+
+  List<Widget> _accountItems(AppController controller) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: const Text('接口与设置')),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final horizontalPadding = ((constraints.maxWidth - 840) / 2)
-              .clamp(16.0, double.infinity)
-              .toDouble();
-          return ListView(
-            padding: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              4,
-              horizontalPadding,
-              32,
+    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
+      color: colors.outline,
+    );
+    return [
+      ListTile(
+        leading: Icon(
+          controller.hasCookie
+              ? Icons.lock_open_rounded
+              : Icons.lock_outline_rounded,
+          color: controller.hasCookie ? colors.primary : null,
+        ),
+        title: Text(
+          controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
+          style: theme.textTheme.titleMedium,
+        ),
+        subtitle: Text(
+          '登录后可读取私信、通知、搜索结果，并同步点赞 / 收藏 / 关注。Cookie 仅保存在本机。',
+          style: subtitleStyle,
+        ),
+      ),
+      _SettingActionItem(
+        key: const ValueKey('settings_scan_login'),
+        icon: Icons.qr_code_2_rounded,
+        title: controller.hasCookie ? '重新扫码登录' : '扫码登录',
+        subtitle: '使用抖音 App 扫码，最省事；登录 Cookie 只保存在本机。',
+        onTap: () => showLoginSheet(context),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: TextField(
+          controller: _cookieController,
+          minLines: 1,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: '抖音 Cookie',
+            hintText: 'ttwid=...; sessionid=...; msToken=...',
+            prefixIcon: Icon(Icons.key_rounded),
+            helperText: '不要使用来源不明的 Cookie，也不要提交给不可信的代理。',
+            helperMaxLines: 2,
+          ),
+        ),
+      ),
+      if (_cookieError != null)
+        _bannerPadding(_StatusBanner(text: _cookieError!, error: true)),
+      if (_cookieSuccess != null)
+        _bannerPadding(_StatusBanner(text: _cookieSuccess!, error: false)),
+      _SettingActionItem(
+        key: const ValueKey('settings_cookie_login'),
+        icon: Icons.login_rounded,
+        title: controller.busy ? '正在验证…' : 'Cookie 登录',
+        subtitle: '验证并保存上面的 Cookie，也可粘贴从浏览器复制的内容。',
+        onTap: controller.busy ? null : _loginWithCookie,
+        trailing: controller.busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+      ),
+      if (controller.hasCookie)
+        _SettingActionItem(
+          key: const ValueKey('settings_logout'),
+          icon: Icons.logout_rounded,
+          title: '退出登录',
+          subtitle: '清除本机保存的 Cookie，恢复匿名会话。',
+          onTap: controller.busy ? null : _logout,
+        ),
+    ];
+  }
+
+  List<Widget> _networkItems(AppController controller) {
+    final theme = Theme.of(context);
+    return [
+      ListTile(
+        leading: const Icon(Icons.cloud_done_outlined),
+        title: Text('当前接口', style: theme.textTheme.titleMedium),
+        subtitle: Text(
+          controller.connectionLabel,
+          style: theme.textTheme.labelMedium!.copyWith(
+            color: theme.colorScheme.secondary,
+          ),
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: TextField(
+          controller: _baseUrlController,
+          keyboardType: TextInputType.url,
+          decoration: const InputDecoration(
+            labelText: '接口地址',
+            hintText: DouyinWebApi.defaultBaseUrl,
+            prefixIcon: Icon(Icons.link_rounded),
+            helperText:
+                '默认直连抖音。Web 端需填写自建代理：转发 /aweme/v1/web/*、'
+                '/ttwid/union/register/、/webid 与 /media?url=（注入抖音 Referer）。',
+            helperMaxLines: 3,
+          ),
+        ),
+      ),
+      if (_baseUrlError != null)
+        _bannerPadding(_StatusBanner(text: _baseUrlError!, error: true)),
+      if (_baseUrlSuccess != null)
+        _bannerPadding(_StatusBanner(text: _baseUrlSuccess!, error: false)),
+      _SettingActionItem(
+        key: const ValueKey('settings_connect'),
+        icon: Icons.wifi_tethering_rounded,
+        title: controller.busy ? '正在测试连接…' : '保存并测试连接',
+        subtitle: '保存上面的接口地址并测试是否可用。',
+        onTap: controller.busy ? null : _connect,
+        trailing: controller.busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+      ),
+      _SettingActionItem(
+        icon: Icons.info_outline_rounded,
+        title: '接口说明',
+        subtitle:
+            '抖抖直接请求抖音 Web 接口（aweme/v1/web），启动时建立匿名会话并为每个请求生成 a_bogus 签名。'
+            '浏览推荐无需登录；评论区等能力需要额外的 Cookie 登录。\n'
+            '匿名接口只提供公开内容的只读能力，可能触发抖音风控。请合理控制请求频率，并遵守平台服务条款。',
+      ),
+    ];
+  }
+
+  List<Widget> _maintenanceItems(AppController controller) {
+    return [
+      _SettingActionItem(
+        key: const ValueKey('settings_refresh_feed'),
+        icon: Icons.refresh_rounded,
+        title: '刷新推荐流',
+        subtitle: '重新拉取抖音推荐内容',
+        onTap: _refreshFeed,
+      ),
+      _SettingActionItem(
+        key: const ValueKey('settings_clear_hidden'),
+        icon: Icons.visibility_off_outlined,
+        title: '清除屏蔽记录',
+        subtitle: controller.hiddenCount == 0
+            ? '当前没有不感兴趣或已屏蔽的作者'
+            : '已屏蔽 ${controller.hiddenPosts.length} 条作品、${controller.hiddenAuthors.length} 位作者',
+        enabled: controller.hiddenCount > 0,
+        onTap: controller.hiddenCount > 0 ? _clearHidden : null,
+      ),
+      _SettingActionItem(
+        key: const ValueKey('settings_clear_progress'),
+        icon: Icons.history_toggle_off_rounded,
+        title: '清除播放进度',
+        subtitle: controller.progressCount == 0
+            ? '当前没有记住的播放进度'
+            : '已记住 ${controller.progressCount} 条作品的观看位置',
+        enabled: controller.progressCount > 0,
+        onTap: controller.progressCount > 0 ? _clearProgress : null,
+      ),
+    ];
+  }
+
+  List<Widget> _aboutItems(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 16),
+        child: Column(
+          children: [
+            const AppIcon(size: 88),
+            const SizedBox(height: 14),
+            Text('抖抖 1.0.0', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'Flutter · Material Design 3',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colors.outline,
+              ),
             ),
-            children: [
-              _SettingsSection(
-                title: '启动与导航',
-                icon: Icons.start_rounded,
-                children: [
-                  Text('启动页', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final page in StartupPage.values)
-                        ChoiceChip(
-                          key: ValueKey('settings_startup_${page.name}'),
-                          showCheckmark: true,
-                          label: Text(page.label),
-                          selected: preferences.startupPage == page,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(startupPage: page),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '下次启动应用时生效，不会立即切换当前页面。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '外观',
-                icon: Icons.palette_outlined,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final labelSize =
-                          theme.textTheme.labelLarge?.fontSize ?? 14;
-                      final scaledLabelSize = MediaQuery.textScalerOf(context)
-                          .scale(labelSize);
-                      final showIcons =
-                          constraints.maxWidth >= 400 &&
-                          constraints.maxWidth >= scaledLabelSize * 12 + 180;
-                      final vertical =
-                          constraints.maxWidth < scaledLabelSize * 12 + 72;
-                      return SegmentedButton<ThemeMode>(
-                        // Flutter 未同步更新展开状态，切换方向时需要重建布局对象。
-                        key: ValueKey(
-                          'settings_theme_mode_${vertical ? 'vertical' : 'horizontal'}',
-                        ),
-                        showSelectedIcon: false,
-                        direction: vertical ? Axis.vertical : Axis.horizontal,
-                        expandedInsets: vertical ? null : EdgeInsets.zero,
-                        style: const ButtonStyle(
-                          padding: WidgetStatePropertyAll(
-                            EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-                          ),
-                        ),
-                        segments: [
-                          ButtonSegment(
-                            value: ThemeMode.system,
-                            label: const Text('跟随系统'),
-                            icon: showIcons
-                                ? const Icon(Icons.brightness_auto_outlined)
-                                : null,
-                          ),
-                          ButtonSegment(
-                            value: ThemeMode.light,
-                            label: const Text('浅色'),
-                            icon: showIcons
-                                ? const Icon(Icons.light_mode_outlined)
-                                : null,
-                          ),
-                          ButtonSegment(
-                            value: ThemeMode.dark,
-                            label: const Text('深色'),
-                            icon: showIcons
-                                ? const Icon(Icons.dark_mode_outlined)
-                                : null,
-                          ),
-                        ],
-                        selected: {controller.themeMode},
-                        onSelectionChanged: (value) =>
-                            controller.setThemeMode(value.first),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '采用 Material Design 3 色调，深色模式同样适用于视频流外的所有页面。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text('主题颜色', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final color in AppColor.values)
-                        ChoiceChip(
-                          key: ValueKey('settings_color_${color.name}'),
-                          showCheckmark: true,
-                          label: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ExcludeSemantics(
-                                child: Container(
-                                  width: 18,
-                                  height: 18,
-                                  decoration: BoxDecoration(
-                                    color: color.seed,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: colors.outline),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(child: Text(color.label)),
-                            ],
-                          ),
-                          selected: preferences.color == color,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(color: color),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  SwitchListTile(
-                    key: const ValueKey('settings_dynamic_color'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('动态取色'),
-                    subtitle: const Text('根据当前播放视频的封面自动生成主题色；取色失败时回退到上面的主题颜色。'),
-                    value: preferences.dynamicColor,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(dynamicColor: value),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text('应用字号', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final scale in AppPreferences.textScales)
-                        ChoiceChip(
-                          key: ValueKey(
-                            'settings_text_scale_${(scale * 100).round()}',
-                          ),
-                          showCheckmark: true,
-                          label: Text('${(scale * 100).round()}%'),
-                          selected: preferences.textScale == scale,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(textScale: scale),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '应用字号会叠加系统字号设置，不会替代系统的无障碍字号。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  SwitchListTile(
-                    key: const ValueKey('settings_immersive_mode'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('沉浸模式'),
-                    subtitle: const Text('首页只保留视频标题，隐藏顶栏、操作按钮和底部导航；可用右上角按钮退出。'),
-                    value: preferences.immersiveMode,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(immersiveMode: value),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '播放',
-                icon: Icons.play_circle_outline_rounded,
-                children: [
-                  SwitchListTile(
-                    key: const ValueKey('settings_auto_play'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('自动播放'),
-                    subtitle: const Text('进入作品或切换作品时自动播放。'),
-                    value: preferences.autoPlay,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(autoPlay: value),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('settings_loop_playback'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('单条循环'),
-                    subtitle: Text(
-                      preferences.autoPlayNext
-                          ? '自动连播已开启，当前不会单条循环。'
-                          : '关闭后播完停留在本条作品，不会自动跳到下一条。',
-                    ),
-                    value: preferences.loopPlayback,
-                    onChanged: preferences.autoPlayNext
-                        ? null
-                        : (value) => controller.updatePreferences(
-                            controller.preferences.copyWith(
-                              loopPlayback: value,
-                            ),
-                          ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('settings_auto_play_next'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('自动连播'),
-                    subtitle: const Text('播放结束后自动进入下一条作品。'),
-                    value: preferences.autoPlayNext,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(autoPlayNext: value),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('settings_resume_playback'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('记忆播放进度'),
-                    subtitle: const Text('重新打开作品时从上次观看位置继续播放。'),
-                    value: preferences.resumePlayback,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(resumePlayback: value),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text('默认播放速度', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final speed in AppPreferences.playbackSpeeds)
-                        ChoiceChip(
-                          key: ValueKey('settings_playback_speed_$speed'),
-                          showCheckmark: true,
-                          label: Text('$speed×'),
-                          selected: preferences.playbackSpeed == speed,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(
-                              playbackSpeed: speed,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Text('画面适配', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final fit in VideoFit.values)
-                        ChoiceChip(
-                          key: ValueKey('settings_video_fit_${fit.name}'),
-                          showCheckmark: true,
-                          label: Text(fit.label),
-                          selected: preferences.videoFit == fit,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(videoFit: fit),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '智能适配会在手机竖屏里完整显示横屏视频，其余情况铺满屏幕；完整显示始终保留全部画面，裁剪填充则始终铺满。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '这里只设置播放默认值；播放器默认有声，长按菜单仍可调整声音、倍速与播放源。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '作品布局',
-                icon: Icons.grid_view_outlined,
-                children: [
-                  Text('网格密度', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final density in GridDensity.values)
-                        ChoiceChip(
-                          key: ValueKey('settings_grid_${density.name}'),
-                          showCheckmark: true,
-                          label: Text(density.label),
-                          selected: preferences.gridDensity == density,
-                          onSelected: (_) => controller.updatePreferences(
-                            controller.preferences.copyWith(
-                              gridDensity: density,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '作品网格按屏幕宽度自适应调整列数，密度决定卡片的宽松程度。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile(
-                    key: const ValueKey('settings_show_post_details'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('显示作品作者与时间'),
-                    value: preferences.showPostDetails,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(showPostDetails: value),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '本机记录',
-                icon: Icons.history_rounded,
-                children: [
-                  SwitchListTile(
-                    key: const ValueKey('settings_record_watch_history'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('记录观看历史'),
-                    value: preferences.recordWatchHistory,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(
-                        recordWatchHistory: value,
-                      ),
-                    ),
-                  ),
-                  SwitchListTile(
-                    key: const ValueKey('settings_record_search_history'),
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('记录搜索历史'),
-                    value: preferences.recordSearchHistory,
-                    onChanged: (value) => controller.updatePreferences(
-                      controller.preferences.copyWith(
-                        recordSearchHistory: value,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '关闭记录只停止新增，不删除已有观看或搜索历史，也不影响抖音端的记录。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const Divider(height: 32),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      key: const ValueKey('settings_reset_defaults'),
-                      onPressed: _resetPreferences,
-                      child: const Text('恢复默认设置', textAlign: TextAlign.center),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '恢复启动页、播放设置、主题模式、颜色、字号、网格、作者与时间显示及记录开关；'
-                    '不会更改 Cookie、接口、个人资料、收藏或已有历史。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '抖音接口',
-                icon: Icons.cloud_outlined,
-                children: [
-                  Text(
-                    controller.connectionLabel,
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '抖抖直接请求抖音 Web 接口（aweme/v1/web），启动时建立匿名会话并为每个请求生成 a_bogus 签名。浏览推荐无需登录；评论区等能力需要额外的 Cookie 登录。',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 18),
-                  TextField(
-                    controller: _baseUrlController,
-                    keyboardType: TextInputType.url,
-                    decoration: const InputDecoration(
-                      labelText: '接口地址',
-                      hintText: DouyinWebApi.defaultBaseUrl,
-                      prefixIcon: Icon(Icons.link_rounded),
-                      helperText:
-                          '默认直连抖音。Web 端需填写自建代理：转发 /aweme/v1/web/*、'
-                          '/ttwid/union/register/、/webid 与 /media?url=（注入抖音 Referer）。',
-                      helperMaxLines: 3,
-                    ),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    _StatusBanner(text: _error!, error: true),
-                  ],
-                  if (_success != null) ...[
-                    const SizedBox(height: 12),
-                    _StatusBanner(text: _success!, error: false),
-                  ],
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: controller.busy ? null : _connect,
-                      icon: controller.busy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.wifi_tethering_rounded),
-                      label: Text(controller.busy ? '正在测试连接…' : '保存并测试连接'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '匿名接口只提供公开内容的只读能力，可能触发抖音风控。请合理控制请求频率，并遵守平台服务条款。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '账号与 Cookie',
-                icon: Icons.cookie_outlined,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        controller.hasCookie
-                            ? Icons.lock_open_rounded
-                            : Icons.lock_outline_rounded,
-                        size: 20,
-                        color: controller.hasCookie
-                            ? colors.primary
-                            : colors.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '扫码登录最省事；也可以从浏览器复制 Cookie。登录后可读取私信、通知、搜索结果，并同步点赞 / 收藏 / 关注。Cookie 仅保存在本机。',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.tonalIcon(
-                      onPressed: () => showLoginSheet(context),
-                      icon: const Icon(Icons.qr_code_2_rounded, size: 19),
-                      label: Text(controller.hasCookie ? '重新扫码登录' : '扫码登录'),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  TextField(
-                    controller: _cookieController,
-                    minLines: 1,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: '抖音 Cookie',
-                      hintText: 'ttwid=...; sessionid=...; msToken=...',
-                      prefixIcon: Icon(Icons.key_rounded),
-                      helperText: '不要使用来源不明的 Cookie，也不要提交给不可信的代理。',
-                      helperMaxLines: 2,
-                    ),
-                  ),
-                  if (_cookieError != null) ...[
-                    const SizedBox(height: 12),
-                    _StatusBanner(text: _cookieError!, error: true),
-                  ],
-                  if (_cookieSuccess != null) ...[
-                    const SizedBox(height: 12),
-                    _StatusBanner(text: _cookieSuccess!, error: false),
-                  ],
-                  const SizedBox(height: 16),
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final buttonWidth =
-                          controller.hasCookie && constraints.maxWidth >= 400
-                          ? (constraints.maxWidth - 10) / 2
-                          : constraints.maxWidth;
-                      return Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: [
-                          SizedBox(
-                            width: buttonWidth,
-                            child: FilledButton.icon(
-                              onPressed: controller.busy
-                                  ? null
-                                  : _loginWithCookie,
-                              icon: controller.busy
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.login_rounded),
-                              label: Text(
-                                controller.busy ? '正在验证…' : 'Cookie 登录',
-                              ),
-                            ),
-                          ),
-                          if (controller.hasCookie)
-                            SizedBox(
-                              width: buttonWidth,
-                              child: OutlinedButton.icon(
-                                onPressed: controller.busy ? null : _logout,
-                                icon: const Icon(Icons.logout_rounded),
-                                label: const Text('退出登录'),
-                              ),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '使用说明',
-                icon: Icons.rocket_launch_outlined,
-                children: [
-                  Text(
-                    '1. Android、iOS 与桌面端可直接连接抖音，无需额外配置。\n'
-                    '2. Web 构建受浏览器 CORS 限制，直连会被拦截；自建代理需要转发 /aweme/v1/web/*、/ttwid/union/register/、/webid、/media、/imapi、/live 与 /passport，并在服务端注入匿名 Cookie 与抖音 Referer。\n'
-                    '3. 抖音调整签名算法后，需要同步更新 lib/services/douyin_signature.dart。',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      final uri = Uri.parse('https://www.douyin.com');
-                      if (await canLaunchUrl(uri)) {
-                        await launchUrl(
-                          uri,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.open_in_new_rounded),
-                    label: const Text('打开抖音网页版'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              _SettingsSection(
-                title: '内容与其他',
-                icon: Icons.tune_rounded,
-                children: [
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.refresh_rounded),
-                    title: const Text('刷新推荐流'),
-                    subtitle: const Text('重新拉取抖音推荐内容'),
-                    onTap: () async {
-                      await controller.loadFeed(force: true);
-                      if (!context.mounted) return;
-                      showAppSnackBar(
-                        context,
-                        controller.feedError ?? '推荐流已刷新',
-                      );
-                    },
-                  ),
-                  const Divider(),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.cleaning_services_outlined),
-                    title: const Text('清除本机互动记录'),
-                    subtitle: const Text('清空点赞、收藏和关注列表，不影响接口配置'),
-                    onTap: () async {
-                      final confirmed = await showDialog<bool>(
-                        context: context,
-                        builder: (dialogContext) => AlertDialog(
-                          title: const Text('清除互动记录？'),
-                          content: const Text('点赞、收藏与关注记录会从本机删除，此操作无法撤销。'),
-                          actions: [
-                            TextButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, false),
-                              child: const Text('取消'),
-                            ),
-                            FilledButton(
-                              onPressed: () =>
-                                  Navigator.pop(dialogContext, true),
-                              child: const Text('清除'),
-                            ),
-                          ],
-                        ),
-                      );
-                      if (confirmed != true || !context.mounted) return;
-                      await controller.clearInteractions();
-                      if (context.mounted) {
-                        showAppSnackBar(context, '本机互动记录已清空');
-                      }
-                    },
-                  ),
-                  const Divider(),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.visibility_off_outlined),
-                    title: const Text('清除屏蔽记录'),
-                    subtitle: Text(
-                      controller.hiddenCount == 0
-                          ? '当前没有不感兴趣或已屏蔽的作者'
-                          : '已屏蔽 ${controller.hiddenPosts.length} 条作品、${controller.hiddenAuthors.length} 位作者',
-                    ),
-                    enabled: controller.hiddenCount > 0,
-                    onTap: () async {
-                      await controller.clearHidden();
-                      if (context.mounted) {
-                        showAppSnackBar(context, '屏蔽记录已清空，推荐流将重新展示');
-                      }
-                    },
-                  ),
-                  const Divider(),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.history_toggle_off_rounded),
-                    title: const Text('清除播放进度'),
-                    subtitle: Text(
-                      controller.progressCount == 0
-                          ? '当前没有记住的播放进度'
-                          : '已记住 ${controller.progressCount} 条作品的观看位置',
-                    ),
-                    enabled: controller.progressCount > 0,
-                    onTap: () async {
-                      await controller.clearAllProgress();
-                      if (context.mounted) {
-                        showAppSnackBar(context, '播放进度已清空');
-                      }
-                    },
-                  ),
-                  const Divider(),
-                  const ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.verified_user_outlined),
-                    title: Text('第三方只读客户端'),
-                    subtitle: Text(
-                      '抖抖与抖音官方无隶属关系。请遵守内容版权、平台服务条款和当地法律法规，不要向不可信的第三方代理提交私人 Cookie。',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Center(
-                    child: Text(
-                      '抖抖 1.0.0 · Flutter · Material Design 3',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          );
-        },
+          ],
+        ),
+      ),
+      _SettingActionItem(
+        key: const ValueKey('settings_open_douyin_web'),
+        icon: Icons.open_in_new_rounded,
+        title: '打开抖音网页版',
+        subtitle: 'www.douyin.com',
+        onTap: _openDouyinWeb,
+      ),
+      const _SettingActionItem(
+        icon: Icons.rocket_launch_outlined,
+        title: '使用说明',
+        subtitle:
+            '1. Android、iOS 与桌面端可直接连接抖音，无需额外配置。\n'
+            '2. Web 构建受浏览器 CORS 限制，直连会被拦截；自建代理需要转发 /aweme/v1/web/*、/ttwid/union/register/、/webid、/media、/imapi、/live 与 /passport，并在服务端注入匿名 Cookie 与抖音 Referer。\n'
+            '3. 抖音调整签名算法后，需要同步更新 lib/services/douyin_signature.dart。',
+      ),
+      const _SettingActionItem(
+        icon: Icons.verified_user_outlined,
+        title: '第三方只读客户端',
+        subtitle: '抖抖与抖音官方无隶属关系。请遵守内容版权、平台服务条款和当地法律法规，不要向不可信的第三方代理提交私人 Cookie。',
+      ),
+    ];
+  }
+}
+
+Widget _bannerPadding(Widget child) {
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+    child: child,
+  );
+}
+
+String _themeModeLabel(ThemeMode mode) => switch (mode) {
+  ThemeMode.system => '跟随系统',
+  ThemeMode.light => '浅色',
+  ThemeMode.dark => '深色',
+};
+
+class _SettingOption<T> {
+  const _SettingOption({
+    required this.value,
+    required this.id,
+    required this.label,
+    this.swatch,
+  });
+
+  final T value;
+  final String id;
+  final String label;
+  final Color? swatch;
+}
+
+class _ColorDot extends StatelessWidget {
+  const _ColorDot({required this.color, this.size = 20});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExcludeSemantics(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          border: Border.all(color: Theme.of(context).colorScheme.outline),
+        ),
       ),
     );
   }
 }
 
-class _SettingsSection extends StatelessWidget {
-  const _SettingsSection({
-    required this.title,
+/// 开关项，对齐 PiliPlus 的 SetSwitchItem：整行可点，开关缩放 0.8。
+class _SettingSwitchItem extends StatelessWidget {
+  const _SettingSwitchItem({
+    super.key,
     required this.icon,
-    required this.children,
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.onChanged,
   });
 
-  final String title;
   final IconData icon;
-  final List<Widget> children;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return LayoutBuilder(
-      builder: (context, constraints) => Material(
-        color: colors.surfaceContainerLow,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
-          side: BorderSide(color: colors.outlineVariant),
+    final enabled = onChanged != null;
+    final titleStyle = theme.textTheme.titleMedium!.copyWith(
+      color: enabled ? null : colors.outline,
+    );
+    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
+      color: colors.outline,
+    );
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title, style: titleStyle),
+      subtitle: subtitle == null ? null : Text(subtitle!, style: subtitleStyle),
+      trailing: Transform.scale(
+        scale: 0.8,
+        alignment: Alignment.centerRight,
+        child: Switch(
+          value: value,
+          onChanged: enabled ? (next) => onChanged!(next) : null,
         ),
-        child: Padding(
-          padding: EdgeInsets.all(constraints.maxWidth >= 600 ? 22 : 16),
-          child: DefaultTextStyle.merge(
-            style: theme.textTheme.bodyMedium,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
-                      ),
-                      child: Icon(
-                        icon,
-                        color: colors.onPrimaryContainer,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(title, style: theme.textTheme.titleMedium),
-                    ),
-                  ],
+      ),
+      onTap: enabled ? () => onChanged!(!value) : null,
+    );
+  }
+}
+
+/// 选择项，对齐 PiliPlus 的 NormalItem + SelectDialog：
+/// 当前值显示在副标题，点击后弹出单选列表，选中即生效。
+class _SettingSelectItem<T> extends StatelessWidget {
+  const _SettingSelectItem({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.currentLabel,
+    this.note,
+    required this.value,
+    required this.options,
+    required this.optionKeyPrefix,
+    required this.onSelected,
+    this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final String currentLabel;
+  final String? note;
+  final T value;
+  final List<_SettingOption<T>> options;
+  final String optionKeyPrefix;
+  final ValueChanged<T> onSelected;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
+      color: theme.colorScheme.outline,
+    );
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title, style: theme.textTheme.titleMedium),
+      subtitle: Text(
+        note == null ? '当前：$currentLabel' : '当前：$currentLabel\n$note',
+        style: subtitleStyle,
+      ),
+      trailing: trailing,
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (_) => _SettingSelectDialog<T>(
+          title: title,
+          value: value,
+          options: options,
+          optionKeyPrefix: optionKeyPrefix,
+          onSelected: onSelected,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingSelectDialog<T> extends StatelessWidget {
+  const _SettingSelectDialog({
+    required this.title,
+    required this.value,
+    required this.options,
+    required this.optionKeyPrefix,
+    required this.onSelected,
+  });
+
+  final String title;
+  final T value;
+  final List<_SettingOption<T>> options;
+  final String optionKeyPrefix;
+  final ValueChanged<T> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final titleStyle = theme.textTheme.titleMedium!;
+    return AlertDialog(
+      clipBehavior: Clip.hardEdge,
+      title: Text(title),
+      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+      content: Material(
+        type: MaterialType.transparency,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final option in options)
+                ListTile(
+                  key: ValueKey('${optionKeyPrefix}_${option.id}'),
+                  dense: true,
+                  leading: Icon(
+                    option.value == value
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    color: option.value == value
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                  ),
+                  title: option.swatch == null
+                      ? Text(option.label, style: titleStyle)
+                      : Row(
+                          children: [
+                            _ColorDot(color: option.swatch!),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(option.label, style: titleStyle),
+                            ),
+                          ],
+                        ),
+                  onTap: () {
+                    onSelected(option.value);
+                    Navigator.of(context).pop();
+                  },
                 ),
-                const SizedBox(height: 16),
-                ...children,
-              ],
-            ),
+            ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 普通操作项，对齐 PiliPlus 的 NormalItem。
+class _SettingActionItem extends StatelessWidget {
+  const _SettingActionItem({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.onTap,
+    this.trailing,
+    this.enabled = true,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final VoidCallback? onTap;
+  final Widget? trailing;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final titleStyle = theme.textTheme.titleMedium!.copyWith(
+      color: enabled ? null : colors.outline,
+    );
+    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
+      color: colors.outline,
+    );
+    return ListTile(
+      leading: Icon(icon),
+      title: Text(title, style: titleStyle),
+      subtitle: subtitle == null ? null : Text(subtitle!, style: subtitleStyle),
+      trailing: trailing,
+      onTap: enabled ? onTap : null,
     );
   }
 }
@@ -928,7 +1400,7 @@ class _StatusBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: error ? colors.errorContainer : colors.tertiaryContainer,
-        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: IconTheme.merge(
         data: IconThemeData(color: foreground),

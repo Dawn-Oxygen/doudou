@@ -9,7 +9,6 @@ import '../widgets/login_sheet.dart';
 import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
 import 'cloud_collection_screen.dart';
-import 'collection_screen.dart';
 import 'remote_posts_screen.dart';
 import 'settings_screen.dart';
 import 'user_list_screen.dart';
@@ -117,22 +116,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget _remoteSavedHeader(BuildContext context, AppController controller) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          ActionChip(
-            avatar: const Icon(Icons.cloud_outlined, size: 17),
-            label: const Text('收藏夹'),
-            onPressed: () => showCloudCollectionScreen(context),
-          ),
-          ActionChip(
-            avatar: const Icon(Icons.bookmark_border_rounded, size: 17),
-            label: Text('本机收藏 ${controller.savedPosts.length}'),
-            onPressed: () => showCollectionScreen(context),
-          ),
-        ],
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: ActionChip(
+          avatar: const Icon(Icons.folder_copy_outlined, size: 17),
+          label: const Text('抖音收藏夹'),
+          onPressed: () => showCloudFoldersScreen(context),
+        ),
       ),
     );
   }
@@ -152,21 +142,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
-    final liked = controller.likedPosts;
-    final saved = controller.savedPosts;
     final history = controller.historyPosts;
     final loggedIn = controller.hasCookie;
-    final followingCount = controller.posts
-        .where(controller.isFollowing)
-        .length;
     final account = _account;
-    final name = account?.nickname ?? controller.profileName;
-    final bio = account != null && account.signature.isNotEmpty
-        ? account.signature
-        : controller.profileBio;
-    final handle = account == null
-        ? '抖抖号：doudou_guest'
-        : '抖音号：${account.uniqueId.isNotEmpty ? account.uniqueId : account.id}';
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final tabLabelStyle = theme.textTheme.labelLarge;
@@ -224,8 +202,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                     child: HeroCard(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-                      child: loggedIn
-                          ? Column(
+                      child: !loggedIn
+                          ? const _LoginHero()
+                          : account == null
+                          ? _AccountSyncCard(
+                              error: _accountError,
+                              onRetry: _loadAccount,
+                            )
+                          : Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Row(
@@ -248,31 +232,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                               ),
                                             ),
                                             child: NetworkAvatar(
-                                              url: account?.avatarUrl ?? '',
+                                              url: account.avatarUrl,
                                               size: 72,
                                             ),
                                           ),
-                                          if (!controller.hasCookie)
-                                            Positioned(
-                                              right: 0,
-                                              bottom: 0,
-                                              child: IconButton.filled(
-                                                onPressed: _editProfile,
-                                                icon: const Icon(
-                                                  Icons.edit_rounded,
-                                                  size: 18,
-                                                ),
-                                                style: IconButton.styleFrom(
-                                                  minimumSize: const Size(
-                                                    48,
-                                                    48,
-                                                  ),
-                                                  visualDensity:
-                                                      VisualDensity.standard,
-                                                ),
-                                                tooltip: '编辑资料',
-                                              ),
-                                            ),
                                         ],
                                       ),
                                     ),
@@ -286,14 +249,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                             children: [
                                               Flexible(
                                                 child: Text(
-                                                  name,
+                                                  account.nickname,
                                                   style: theme
                                                       .textTheme
                                                       .titleLarge,
                                                 ),
                                               ),
-                                              if (account?.verified ??
-                                                  false) ...[
+                                              if (account.verified) ...[
                                                 const SizedBox(width: 5),
                                                 Icon(
                                                   Icons.verified_rounded,
@@ -305,143 +267,65 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                           ),
                                           const SizedBox(height: 4),
                                           Text(
-                                            handle,
+                                            '抖音号：${account.uniqueId.isNotEmpty ? account.uniqueId : account.id}',
                                             style: theme.textTheme.bodySmall
                                                 ?.copyWith(
                                                   color:
                                                       colors.onSurfaceVariant,
                                                 ),
                                           ),
-                                          const SizedBox(height: 8),
-                                          Text(
-                                            bio,
-                                            style: theme.textTheme.bodyMedium
-                                                ?.copyWith(
-                                                  color:
-                                                      colors.onSurfaceVariant,
-                                                ),
-                                          ),
+                                          if (account.signature
+                                              .trim()
+                                              .isNotEmpty) ...[
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              account.signature.trim(),
+                                              style: theme.textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                    color:
+                                                        colors.onSurfaceVariant,
+                                                  ),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ),
                                   ],
                                 ),
                                 const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                Row(
                                   children: [
-                                    ActionChip(
-                                      avatar: const Icon(
-                                        Icons.cloud_done_outlined,
-                                        size: 16,
+                                    _ProfileStat(
+                                      value: account.followingCount,
+                                      label: '关注',
+                                      compact: true,
+                                      onTap: () => showUserListScreen(
+                                        context,
+                                        secUid: account.id,
+                                        title: '${account.nickname} 的关注',
+                                        followers: false,
                                       ),
-                                      label: Text(controller.connectionLabel),
-                                      labelStyle: theme.textTheme.labelLarge,
-                                      onPressed: () =>
-                                          showSettingsScreen(context),
                                     ),
-                                    if (_accountError != null &&
-                                        account == null)
-                                      ActionChip(
-                                        avatar: Icon(
-                                          Icons.error_outline_rounded,
-                                          size: 17,
-                                          color: colors.error,
-                                        ),
-                                        label: const Text('账号资料读取失败，点按重试'),
-                                        labelStyle: theme.textTheme.labelLarge,
-                                        onPressed: _loadAccount,
+                                    _ProfileStat(
+                                      value: account.followerCount,
+                                      label: '粉丝',
+                                      compact: true,
+                                      onTap: () => showUserListScreen(
+                                        context,
+                                        secUid: account.id,
+                                        title: '${account.nickname} 的粉丝',
+                                        followers: true,
                                       ),
+                                    ),
+                                    _ProfileStat(
+                                      value: account.totalLikes,
+                                      label: '获赞',
+                                      compact: true,
+                                    ),
                                   ],
                                 ),
-                                const SizedBox(height: 12),
-                                if (account == null)
-                                  Row(
-                                    children: [
-                                      _ProfileStat(
-                                        value: followingCount,
-                                        label: '关注',
-                                      ),
-                                      _ProfileStat(
-                                        value: liked.length,
-                                        label: '喜欢',
-                                      ),
-                                      _ProfileStat(
-                                        value: saved.length,
-                                        label: '收藏',
-                                      ),
-                                      _ProfileStat(
-                                        value: history.length,
-                                        label: '历史',
-                                      ),
-                                    ],
-                                  )
-                                else
-                                  Row(
-                                    children: [
-                                      _ProfileStat(
-                                        value: account.followingCount,
-                                        label: '关注',
-                                        compact: true,
-                                        onTap: () => showUserListScreen(
-                                          context,
-                                          secUid: account.id,
-                                          title: '${account.nickname} 的关注',
-                                          followers: false,
-                                        ),
-                                      ),
-                                      _ProfileStat(
-                                        value: account.followerCount,
-                                        label: '粉丝',
-                                        compact: true,
-                                        onTap: () => showUserListScreen(
-                                          context,
-                                          secUid: account.id,
-                                          title: '${account.nickname} 的粉丝',
-                                          followers: true,
-                                        ),
-                                      ),
-                                      _ProfileStat(
-                                        value: account.totalLikes,
-                                        label: '获赞',
-                                        compact: true,
-                                      ),
-                                    ],
-                                  ),
-                                if (!controller.hasCookie ||
-                                    account == null) ...[
-                                  const SizedBox(height: 14),
-                                  Wrap(
-                                    spacing: 10,
-                                    runSpacing: 8,
-                                    children: [
-                                      if (!controller.hasCookie)
-                                        FilledButton.icon(
-                                          onPressed: () =>
-                                              showLoginSheet(context),
-                                          icon: const Icon(
-                                            Icons.qr_code_2_rounded,
-                                            size: 18,
-                                          ),
-                                          label: const Text('登录抖音'),
-                                        ),
-                                      if (account == null)
-                                        FilledButton.tonalIcon(
-                                          onPressed: _editProfile,
-                                          icon: const Icon(
-                                            Icons.edit_outlined,
-                                            size: 18,
-                                          ),
-                                          label: const Text('编辑资料'),
-                                        ),
-                                    ],
-                                  ),
-                                ],
                               ],
-                            )
-                          : const _LoginHero(),
+                            ),
                     ),
                   ),
                 ),
@@ -492,9 +376,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     )
                   else
                     _PostCollection(
-                      posts: liked,
+                      posts: const [],
                       emptyIcon: Icons.favorite_border_rounded,
-                      emptyText: '点赞喜欢的作品，它们会出现在这里',
+                      emptyText: '登录后查看你在抖音喜欢的作品',
                     ),
                   if (loggedIn)
                     _AccountPostsTab(
@@ -506,7 +390,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       emptyText: '账号还没有收藏作品',
                     )
                   else
-                    _SavedTab(posts: saved),
+                    _PostCollection(
+                      posts: const [],
+                      emptyIcon: Icons.bookmark_border_rounded,
+                      emptyText: '登录后查看你在抖音收藏的作品',
+                    ),
                   if (loggedIn)
                     _AccountPostsTab(
                       key: const ValueKey('profile_history_remote'),
@@ -526,54 +414,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
   }
-
-  Future<void> _editProfile() async {
-    final controller = AppScope.of(context);
-    final result = await showDialog<(String, String)>(
-      context: context,
-      builder: (_) => _EditProfileDialog(
-        name: controller.profileName,
-        bio: controller.profileBio,
-      ),
-    );
-    if (result == null || result.$1.isEmpty) return;
-    await controller.saveProfile(name: result.$1, bio: result.$2);
-    if (!mounted) return;
-    showAppSnackBar(context, '资料已保存到本机');
-  }
-
-
 }
 
-/// 未登录时的个人卡片：只保留登录入口，不展示访客资料与本机统计。
+/// 未登录时的个人卡片：只保留「登录抖音」按钮，不展示访客资料与本机统计。
 class _LoginHero extends StatelessWidget {
   const _LoginHero();
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.account_circle_outlined, size: 64, color: colors.primary),
-        const SizedBox(height: 12),
-        Text('登录后查看个人主页', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 6),
-        Text(
-          '同步抖音账号资料、作品、喜欢、收藏与观看历史。',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colors.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton.icon(
-          onPressed: () => showLoginSheet(context),
-          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
-          label: const Text('登录抖音'),
-        ),
-      ],
+    return Center(
+      child: FilledButton.icon(
+        onPressed: () => showLoginSheet(context),
+        icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+        label: const Text('登录抖音'),
+      ),
     );
   }
 }
@@ -614,64 +468,59 @@ class _ProfileTabsHeader extends SliverPersistentHeaderDelegate {
   }
 }
 
-class _EditProfileDialog extends StatefulWidget {
-  const _EditProfileDialog({required this.name, required this.bio});
+/// 已登录但账号资料尚未返回时的占位，不伪造访客身份。
+class _AccountSyncCard extends StatelessWidget {
+  const _AccountSyncCard({required this.error, required this.onRetry});
 
-  final String name;
-  final String bio;
-
-  @override
-  State<_EditProfileDialog> createState() => _EditProfileDialogState();
-}
-
-class _EditProfileDialogState extends State<_EditProfileDialog> {
-  late final TextEditingController _nameController = TextEditingController(
-    text: widget.name,
-  );
-  late final TextEditingController _bioController = TextEditingController(
-    text: widget.bio,
-  );
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _bioController.dispose();
-    super.dispose();
-  }
+  final String? error;
+  final Future<void> Function() onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('编辑本地资料'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _nameController,
-            maxLength: 16,
-            decoration: const InputDecoration(labelText: '昵称'),
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final loading = error == null;
+    return Row(
+      children: [
+        Container(
+          width: 48,
+          height: 48,
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHighest,
+            shape: BoxShape.circle,
           ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _bioController,
-            maxLength: 50,
-            decoration: const InputDecoration(labelText: '简介'),
+          child: Icon(
+            loading ? Icons.person_outline_rounded : Icons.cloud_off_outlined,
+            color: colors.onSurfaceVariant,
           ),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                loading ? '正在同步账号资料…' : '账号资料暂未同步',
+                style: theme.textTheme.titleMedium,
+              ),
+              if (!loading) ...[
+                const SizedBox(height: 4),
+                Text(
+                  error!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (!loading) ...[
+          const SizedBox(width: 8),
+          TextButton(onPressed: onRetry, child: const Text('重试')),
         ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () {
-            final name = _nameController.text.trim();
-            if (name.isEmpty) return;
-            Navigator.pop(context, (name, _bioController.text.trim()));
-          },
-          child: const Text('保存'),
-        ),
       ],
     );
   }
@@ -727,165 +576,6 @@ class _ProfileStat extends StatelessWidget {
                 child: content,
               ),
       ),
-    );
-  }
-}
-
-class _SavedTab extends StatefulWidget {
-  const _SavedTab({required this.posts});
-
-  final List<VideoPost> posts;
-
-  @override
-  State<_SavedTab> createState() => _SavedTabState();
-}
-
-class _SavedTabState extends State<_SavedTab> {
-  String? _folderId;
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = AppScope.of(context);
-    final folders = controller.folders;
-    final selectedId = folders.any((folder) => folder.id == _folderId)
-        ? _folderId
-        : null;
-    final posts = selectedId == null
-        ? widget.posts
-        : controller.folderPosts(selectedId);
-    final theme = Theme.of(context);
-    final labelStyle = theme.textTheme.labelLarge;
-    final filterHeight =
-        24 +
-        MediaQuery.textScalerOf(context).scale(labelStyle?.fontSize ?? 14) *
-            (labelStyle?.height ?? 1.4);
-    return CustomScrollView(
-      primary: true,
-      slivers: [
-        SliverOverlapInjector(
-          handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
-        ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  ActionChip(
-                    avatar: const Icon(
-                      Icons.create_new_folder_outlined,
-                      size: 17,
-                    ),
-                    label: const Text('新建'),
-                    labelStyle: labelStyle,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    visualDensity: VisualDensity.standard,
-                    onPressed: () async {
-                      final folder = await showCreateFolderDialog(
-                        context,
-                        controller,
-                      );
-                      if (folder != null && mounted) {
-                        setState(() => _folderId = folder.id);
-                      }
-                    },
-                  ),
-                  ActionChip(
-                    avatar: const Icon(Icons.cloud_outlined, size: 17),
-                    label: const Text('抖音收藏'),
-                    labelStyle: labelStyle,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    visualDensity: VisualDensity.standard,
-                    onPressed: () => showCloudCollectionScreen(context),
-                  ),
-                  IconButton(
-                    onPressed: () => showCollectionScreen(context),
-                    icon: const Icon(Icons.tune_rounded),
-                    tooltip: '管理收藏夹',
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(48, 48),
-                      visualDensity: VisualDensity.standard,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        SliverToBoxAdapter(
-          child: SizedBox(
-            height: filterHeight > 48 ? filterHeight : 48,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              children: [
-                Center(
-                  child: ChoiceChip(
-                    label: Text('全部 ${widget.posts.length}'),
-                    labelStyle: labelStyle,
-                    selected: selectedId == null,
-                    showCheckmark: false,
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                    visualDensity: VisualDensity.standard,
-                    onSelected: (_) => setState(() => _folderId = null),
-                  ),
-                ),
-                for (final folder in folders) ...[
-                  const SizedBox(width: 8),
-                  Center(
-                    child: ChoiceChip(
-                      label: Text('${folder.name} ${folder.postIds.length}'),
-                      labelStyle: labelStyle,
-                      selected: selectedId == folder.id,
-                      showCheckmark: false,
-                      materialTapTargetSize: MaterialTapTargetSize.padded,
-                      visualDensity: VisualDensity.standard,
-                      onSelected: (_) => setState(() => _folderId = folder.id),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (posts.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      selectedId == null
-                          ? Icons.bookmark_border_rounded
-                          : Icons.folder_open_rounded,
-                      size: 44,
-                      color: Theme.of(context).colorScheme.outline,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      selectedId == null
-                          ? '收藏值得回味的内容，建立你的灵感库'
-                          : '这个收藏夹还是空的\n在作品「更多」菜单里选择“收藏到收藏夹”',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          )
-        else
-          _ProfilePostGridSliver(posts: posts),
-      ],
     );
   }
 }

@@ -190,7 +190,8 @@ class _UserListScreenState extends State<UserListScreen> {
           );
         }
         final author = _authors[index];
-        final following = AppScope.of(context).isFollowingAuthor(author.id);
+        final following = AppScope.of(context)
+            .isFollowingAuthor(author.id, followStatus: author.followStatus);
         return SurfaceCard(
           onTap: author.isUsable
               ? () => showAuthorScreen(context, author)
@@ -247,7 +248,7 @@ class _UserListScreenState extends State<UserListScreen> {
                         if (following)
                           IconPill(
                             icon: Icons.check_rounded,
-                            label: '本机关注',
+                            label: author.followStatus == 2 ? '互相关注' : '已关注',
                             color: colors.primary,
                           ),
                       ],

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:doudou/models/im_models.dart';
 import 'package:doudou/models/video_post.dart';
 import 'package:doudou/services/douyin_im_api.dart';
@@ -63,6 +66,92 @@ class _FollowingApi extends DouyinWebApi {
   }
 }
 
+class _InteractionApi extends DouyinWebApi {
+  _InteractionApi()
+    : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  final List<(String, bool)> likes = [];
+  final List<(String, bool, int)> collects = [];
+  final List<(String, String, bool)> follows = [];
+  Future<void>? likeGate;
+  Object? likeError;
+  Object? collectError;
+  Object? followError;
+
+  @override
+  Future<void> warmUp() async {}
+
+  @override
+  Future<VideoPage> fetchFeed({int count = 12}) async =>
+      const VideoPage(items: [], cursor: null, hasMore: false);
+
+  @override
+  Future<void> likePost(String awemeId, bool like) async {
+    likes.add((awemeId, like));
+    final gate = likeGate;
+    if (gate != null) await gate;
+    if (likeError != null) throw likeError!;
+  }
+
+  @override
+  Future<void> collectPost(
+    String awemeId,
+    bool collect, {
+    int awemeType = 0,
+  }) async {
+    collects.add((awemeId, collect, awemeType));
+    if (collectError != null) throw collectError!;
+  }
+
+  @override
+  Future<int> followAuthor(String userId, String secUid, bool follow) async {
+    follows.add((userId, secUid, follow));
+    if (followError != null) throw followError!;
+    return follow ? 2 : 0;
+  }
+}
+
+VideoPost _serverPost(
+  String id, {
+  bool liked = false,
+  bool saved = false,
+  int followStatus = 0,
+  int likeCount = 10,
+  bool image = false,
+}) => VideoPost(
+  id: id,
+  description: '作品 $id',
+  author: VideoAuthor(
+    id: 'author-$id',
+    uid: 'uid-$id',
+    nickname: '作者',
+    avatarUrl: '',
+    followStatus: followStatus,
+  ),
+  coverUrl: '',
+  videoUrl: image ? '' : 'https://example.com/$id.mp4',
+  webUrl: 'https://www.douyin.com/video/$id',
+  likeCount: likeCount,
+  commentCount: 0,
+  shareCount: 0,
+  collectCount: 0,
+  duration: const Duration(seconds: 10),
+  kind: image ? 'images' : 'video',
+  images: image ? ['https://example.com/$id.jpg'] : const [],
+  liked: liked,
+  saved: saved,
+);
+
+Future<AppController> _loggedInController(_InteractionApi api) async {
+  SharedPreferences.setMockInitialValues({
+    'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+  });
+  final controller = AppController(api: api);
+  await controller.init();
+  addTearDown(controller.dispose);
+  return controller;
+}
+
 class _FakeIm extends DouyinImApi {
   _FakeIm(this.conversations)
     : super(
@@ -105,50 +194,147 @@ void main() {
     expect(controller.historyPosts.last.id, 'p5');
   });
 
-  test('点赞与收藏保留作品快照', () async {
-    final controller = _controller();
+  test('启动清除遗留本机互动与本地收藏夹键且不恢复状态', () async {
+    SharedPreferences.setMockInitialValues({
+      'liked_posts': <String>['a'],
+      'saved_posts': <String>['a'],
+      'following_authors': <String>['author-a'],
+      'liked_snapshots': jsonEncode([_post('a').toJson()]),
+      'saved_snapshots': jsonEncode([_post('a').toJson()]),
+      'collection_folders': jsonEncode([
+        {
+          'id': 'f1',
+          'name': '本地',
+          'postIds': ['a'],
+        },
+      ]),
+    });
+    final controller = AppController(api: _InteractionApi());
     addTearDown(controller.dispose);
-    final post = _post('a');
 
-    await controller.toggleLike(post);
-    expect(controller.likedPosts.single.id, 'a');
-    expect(controller.isLiked(post), isTrue);
+    await controller.init();
 
-    await controller.toggleLike(post);
-    expect(controller.likedPosts, isEmpty);
-
-    await controller.toggleSave(post);
-    expect(controller.savedPosts.single.id, 'a');
-    expect(controller.isSaved(post), isTrue);
-
-    await controller.toggleSave(post);
-    expect(controller.savedPosts, isEmpty);
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in const [
+      'liked_posts',
+      'saved_posts',
+      'following_authors',
+      'liked_snapshots',
+      'saved_snapshots',
+      'collection_folders',
+    ]) {
+      expect(prefs.containsKey(key), isFalse, reason: key);
+    }
+    final legacy = _serverPost('a', liked: true, saved: true, followStatus: 1);
+    expect(controller.isLiked(legacy), isFalse);
+    expect(controller.isSaved(legacy), isFalse);
+    expect(controller.isFollowing(legacy), isFalse);
+    expect(controller.isFollowingAuthor('author-a'), isFalse);
   });
 
-  test('收藏夹支持新建、收藏、重命名与删除', () async {
-    final controller = _controller();
+  test('未登录时点赞、收藏、关注不发请求也不产生本地状态', () async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _InteractionApi();
+    final controller = AppController(api: api);
     addTearDown(controller.dispose);
-    final post = _post('a');
+    await controller.init();
+    final post = _serverPost(
+      'guest',
+      liked: true,
+      saved: true,
+      followStatus: 1,
+    );
 
-    final folder = await controller.createFolder('  教程  ');
-    expect(folder.name, '教程');
-    expect(controller.folders, hasLength(1));
+    expect(controller.isLiked(post), isFalse);
+    expect(controller.isSaved(post), isFalse);
+    expect(controller.isFollowing(post), isFalse);
+    expect(await controller.toggleLike(post), isFalse);
+    expect(await controller.toggleSave(post), isFalse);
+    expect(await controller.toggleFollow(post), isFalse);
+    expect(await controller.toggleAuthorFollow(post.author.id), isFalse);
+    expect(api.likes, isEmpty);
+    expect(api.collects, isEmpty);
+    expect(api.follows, isEmpty);
+    expect(controller.isLiked(post), isFalse);
+    expect(controller.interactionError, contains('请先登录'));
+  });
 
-    await controller.saveToFolder(folder.id, post);
-    expect(controller.isInFolder(folder.id, post.id), isTrue);
-    expect(controller.folderPosts(folder.id).single.id, 'a');
-    expect(controller.isSaved(post), isTrue);
+  test('互动状态来自服务端字段，写接口确认后才更新且从不持久化', () async {
+    final api = _InteractionApi();
+    final controller = await _loggedInController(api);
+    final post = _serverPost(
+      's',
+      liked: true,
+      saved: false,
+      followStatus: 2,
+      likeCount: 50,
+    );
 
-    await controller.renameFolder(folder.id, '新名字');
-    expect(controller.folders.single.name, '新名字');
+    expect(controller.isLiked(post), isTrue);
+    expect(controller.likeCountOf(post), 50, reason: 'digg_count 已包含本人点赞');
+    expect(controller.isSaved(post), isFalse);
+    expect(controller.isFollowing(post), isTrue);
 
-    await controller.toggleSave(post);
-    expect(controller.folderPosts(folder.id), isEmpty);
+    final gate = Completer<void>();
+    api.likeGate = gate.future;
+    final pending = controller.toggleLike(post);
+    expect(api.likes.single, ('s', false));
+    expect(controller.isLiked(post), isTrue, reason: '写接口确认前不翻转状态');
+    gate.complete();
+    expect(await pending, isTrue);
+    expect(controller.isLiked(post), isFalse);
+    expect(controller.likeCountOf(post), 49);
 
-    final second = await controller.createFolder('第二个');
-    await controller.saveToFolder(second.id, post);
-    await controller.deleteFolder(second.id);
-    expect(controller.folders.map((item) => item.name), ['新名字']);
+    api.likeError = const DouyinApiException('HTTP_403', '抖音拒绝了本次操作');
+    expect(await controller.toggleLike(post), isFalse);
+    expect(controller.isLiked(post), isFalse, reason: '失败时保持原状态');
+    expect(controller.likeCountOf(post), 49);
+    expect(controller.interactionError, '抖音拒绝了本次操作');
+
+    final image = _serverPost('img', image: true);
+    expect(await controller.toggleSave(image), isTrue);
+    expect(api.collects.single, ('img', true, 68));
+    expect(controller.isSaved(image), isTrue);
+    api.collectError = const DouyinApiException('UPSTREAM_8', '会话失效');
+    expect(await controller.toggleSave(image), isFalse);
+    expect(controller.isSaved(image), isTrue, reason: '取消收藏失败时保持已收藏');
+
+    expect(
+      await controller.toggleAuthorFollow(
+        post.author.id,
+        uid: post.author.uid,
+        followStatus: post.author.followStatus,
+      ),
+      isTrue,
+    );
+    expect(api.follows.single, ('uid-s', post.author.id, false));
+    expect(controller.isFollowing(post), isFalse);
+    api.followError = const DouyinApiException('FOLLOW_UNCONFIRMED', '未更新');
+    expect(
+      await controller.toggleAuthorFollow(
+        post.author.id,
+        uid: post.author.uid,
+        followStatus: 0,
+      ),
+      isFalse,
+    );
+    expect(controller.isFollowing(post), isFalse);
+
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in const [
+      'liked_posts',
+      'saved_posts',
+      'following_authors',
+      'liked_snapshots',
+      'saved_snapshots',
+    ]) {
+      expect(prefs.containsKey(key), isFalse, reason: key);
+    }
+
+    await controller.logout();
+    expect(controller.isLiked(post), isFalse);
+    expect(controller.isSaved(image), isFalse);
+    expect(controller.likeCountOf(post), post.likeCount);
   });
 
   test('滑到底部后继续追加推荐并去重', () async {

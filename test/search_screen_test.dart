@@ -71,12 +71,62 @@ Future<AppController> _controller({
       });
     }
     if (request.url.path == '/aweme/v1/web/search/item/') {
+      if (verifyCheck) {
+        return _json({
+          'status_code': 0,
+          'data': [],
+          'search_nil_info': {'search_nil_type': 'verify_check'},
+        });
+      }
       return _json({
         'status_code': 0,
         'data': [
           {'type': 1, 'aweme_info': _aweme()},
         ],
         'has_more': 0,
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/discover/search/') {
+      return _json({
+        'status_code': 0,
+        'has_more': 0,
+        'cursor': 0,
+        'user_list': [
+          {
+            'user_info': {
+              'sec_uid': 'user-1',
+              'nickname': '搜索用户',
+              'signature': '用户简介',
+              'follower_count': 1234,
+              'avatar_thumb': {
+                'url_list': ['https://example.com/user.jpg'],
+              },
+            },
+          },
+        ],
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/live/search/') {
+      return _json({
+        'status_code': 0,
+        'has_more': 0,
+        'cursor': 0,
+        'data': [
+          {
+            'type': 1,
+            'lives': {
+              'rawdata': jsonEncode({
+                'id_str': 'live-1',
+                'title': '唱歌直播',
+                'owner': {'nickname': '主播'},
+                'stats': {'user_count': 1200},
+                'stream_url': {
+                  'hls_pull_url_map': {'HD1': 'https://example.com/live.m3u8'},
+                },
+              }),
+            },
+          },
+        ],
       });
     }
     return http.Response('{}', 404);
@@ -103,21 +153,20 @@ Widget _app(AppController controller, {String initialQuery = '猫咪'}) {
 }
 
 void main() {
-  testWidgets('未登录也可以搜索作品', (tester) async {
+  testWidgets('未登录时展示登录引导且不请求搜索接口', (tester) async {
     final requests = <Uri>[];
     final controller = await _controller(requests: requests);
 
     await tester.pumpWidget(_app(controller));
     await tester.pumpAndSettle();
 
-    expect(find.byType(PostGridCard), findsOneWidget);
-    expect(find.text('1 条'), findsOneWidget);
-    expect(find.textContaining('需要登录'), findsNothing);
+    expect(find.textContaining('搜索“猫咪”需要登录'), findsOneWidget);
+    expect(find.text('前往设置登录'), findsOneWidget);
+    expect(find.byType(PostGridCard), findsNothing);
     final searches = requests
         .where((url) => url.path == '/aweme/v1/web/general/search/single/')
         .toList();
-    expect(searches, isNotEmpty);
-    expect(searches.single.queryParameters['search_channel'], 'aweme_general');
+    expect(searches, isEmpty);
   });
 
   testWidgets('登录后搜索页展示远程作品与数量', (tester) async {
@@ -169,9 +218,11 @@ void main() {
     var searches = requests
         .where((url) => url.path == '/aweme/v1/web/general/search/single/')
         .toList();
-    expect(searches.last.queryParameters['sort_type'], '1');
-    expect(searches.last.queryParameters['publish_time'], '0');
     expect(searches.last.queryParameters['is_filter_search'], '1');
+    expect(
+      searches.last.queryParameters['filter_selected'],
+      '{"sort_type":"1","publish_time":"0"}',
+    );
     expect(find.text('排序 · 最多点赞'), findsOneWidget);
 
     await tester.tap(find.text('时间 · 不限'));
@@ -182,8 +233,10 @@ void main() {
     searches = requests
         .where((url) => url.path == '/aweme/v1/web/general/search/single/')
         .toList();
-    expect(searches.last.queryParameters['sort_type'], '1');
-    expect(searches.last.queryParameters['publish_time'], '7');
+    expect(
+      searches.last.queryParameters['filter_selected'],
+      '{"sort_type":"1","publish_time":"7"}',
+    );
     expect(find.text('时间 · 一周内'), findsOneWidget);
 
     final beforeReset = searches.length;
@@ -210,5 +263,40 @@ void main() {
     expect(find.text('重新登录'), findsOneWidget);
     expect(find.text('浏览热榜'), findsOneWidget);
     expect(find.byType(PostGridCard), findsNothing);
+  });
+
+  testWidgets('视频、用户与直播分类走各自的搜索接口', (tester) async {
+    final requests = <Uri>[];
+    final controller = await _controller(loggedIn: true, requests: requests);
+
+    await tester.pumpWidget(_app(controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '视频'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final video = requests.lastWhere(
+      (url) => url.path == '/aweme/v1/web/search/item/',
+    );
+    expect(video.queryParameters['search_channel'], 'aweme_video_web');
+    expect(find.byType(PostGridCard), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '用户'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final user = requests.lastWhere(
+      (url) => url.path == '/aweme/v1/web/discover/search/',
+    );
+    expect(user.queryParameters['search_channel'], 'aweme_user_web');
+    expect(find.text('搜索用户'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '直播'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    final live = requests.lastWhere(
+      (url) => url.path == '/aweme/v1/web/live/search/',
+    );
+    expect(live.queryParameters['search_channel'], 'aweme_live');
+    expect(find.text('唱歌直播'), findsOneWidget);
   });
 }

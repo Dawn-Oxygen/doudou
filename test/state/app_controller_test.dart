@@ -50,6 +50,17 @@ void main() {
       );
     });
 
+    test('removes legacy local profile preferences on init', () async {
+      SharedPreferences.setMockInitialValues({
+        'profile_name': '抖音访客',
+        'profile_bio': '旧简介',
+      });
+      await _controller();
+      final preferences = await SharedPreferences.getInstance();
+      expect(preferences.containsKey('profile_name'), isFalse);
+      expect(preferences.containsKey('profile_bio'), isFalse);
+    });
+
     test('updates notify and persist all preferences across restart', () async {
       final controller = await _controller();
       var notifications = 0;
@@ -180,9 +191,6 @@ void main() {
         'douyin_proxy': 'http://127.0.0.1:8097',
       });
       final controller = await _controller();
-      await controller.saveProfile(name: '本机资料', bio: '简介');
-      final folder = await controller.createFolder('稍后看');
-      await controller.saveToFolder(folder.id, _post);
       await controller.recordHistory(_post);
       await controller.rememberSearch('本机搜索');
       await controller.setThemeMode(ThemeMode.dark);
@@ -192,9 +200,7 @@ void main() {
       await controller.resetPreferences();
       expect(controller.preferences.toJson(), const AppPreferences().toJson());
       expect(controller.themeMode, ThemeMode.system);
-      expect(controller.profileName, '本机资料');
       expect(controller.hasCookie, isTrue);
-      expect(controller.savedPosts.single.id, _post.id);
       expect(controller.historyPosts.single.id, _post.id);
       expect(controller.searchHistory, ['本机搜索']);
       final preferences = await SharedPreferences.getInstance();
@@ -204,7 +210,8 @@ void main() {
       expect(preferences.getString('douyin_cookie'), contains('own-login'));
       final restarted = await _controller();
       expect(restarted.preferences.toJson(), const AppPreferences().toJson());
-      expect(restarted.savedPosts.single.id, _post.id);
+      expect(restarted.historyPosts.single.id, _post.id);
+      expect(restarted.searchHistory, ['本机搜索']);
     });
 
     test('写接口未确认时回滚点赞、收藏与关注状态', () async {
@@ -235,20 +242,23 @@ void main() {
 
       expect(await controller.toggleLike(_post), isFalse);
       expect(controller.isLiked(_post), isFalse);
-      expect(controller.likedPosts, isEmpty);
+      expect(controller.interactionError, isNotEmpty);
 
-      final folder = await controller.createFolder('稍后看');
       expect(await controller.toggleSave(_post), isFalse);
       expect(controller.isSaved(_post), isFalse);
-      expect(controller.savedPosts, isEmpty);
-      expect(controller.isInFolder(folder.id, _post.id), isFalse);
+      expect(controller.interactionError, isNotEmpty);
 
       expect(await controller.toggleAuthorFollow(_post.author.id), isFalse);
       expect(controller.isFollowingAuthor(_post.author.id), isFalse);
 
+      final stored = await SharedPreferences.getInstance();
+      expect(stored.containsKey('liked_posts'), isFalse);
+      expect(stored.containsKey('saved_posts'), isFalse);
+      expect(stored.containsKey('following_authors'), isFalse);
+
       final restart = await _controller();
       expect(restart.isLiked(_post), isFalse);
-      expect(restart.savedPosts, isEmpty);
+      expect(restart.isSaved(_post), isFalse);
       expect(restart.isFollowingAuthor(_post.author.id), isFalse);
     });
   });

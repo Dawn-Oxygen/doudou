@@ -32,11 +32,27 @@ class DouyinSigner {
   String signReply(String query, String userAgent) =>
       _sign(query, userAgent, const [0, 1, 8]);
 
-  /// 新版 a_bogus（bdms 1.0.1.20），写接口需要把表单一起参与签名。
+  /// 网页端当前使用的 a_bogus（bdms 1.0.1.19-fix.01）。
   ///
-  /// 端口自 Amor5207/douyin-tv 的 Abogus.java（GPL-3.0）。
+  /// 所有接口（GET/POST）统一使用该版本：签名覆盖完整 query，POST 的
+  /// 表单 body 也参与签名。算法对齐 MyDouyin `internal/sign/abogus.go`。
+  String signRequest(
+    String query,
+    String body,
+    String userAgent, {
+    int? now,
+    int Function(int)? nextInt,
+  }) => _WebAbogus.sign(
+    query,
+    body,
+    userAgent,
+    now: now ?? _clock(),
+    nextInt: nextInt,
+  );
+
+  /// 兼容旧调用：写接口签名统一走 [signRequest]，表单参与签名。
   String signForm(String query, String form, String userAgent) =>
-      _U88Bogus.generate(query, form, userAgent);
+      signRequest(query, form, userAgent);
 
   String _sign(String query, String userAgent, List<int> args) {
     final random = _generateRandomStr();
@@ -297,211 +313,252 @@ class DouyinSigner {
   }
 }
 
-/// 新版 a_bogus（bdms 1.0.1.20）签名。
+/// 网页端 a_bogus（bdms 1.0.1.19-fix.01）。
 ///
-/// 与旧版 SM3+RC4 不同：新版把 query 与 form 一起做成 96 字节 u88 载荷，
-/// 再经随机字节混淆后 RC4。写接口（点赞、收藏、评论）需要这一版签名。
-class _U88Bogus {
-  const _U88Bogus._();
+/// 端口自 MyDouyin `internal/sign/abogus.go`（Apache-2.0，原始算法来自
+/// Evil0ctal/Douyin_TikTok_Download_API 的 bdms 1.0.1.19-fix.01）。
+/// 签名覆盖完整 query 与 POST 表单 body，输出为自定义字符表的 base64。
+class _WebAbogus {
+  const _WebAbogus._();
 
-  static const _s3 =
-      'ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe';
-  static const _s4 =
-      'Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe';
   static const _salt = 'dhzx';
+  static const _payloadKey = 0xD3;
+  static const _pageId = 6241;
   static const _aid = 6383;
-  static const _pageId = 41079;
-  static const _env = '1536|747|1536|864|1536|834|1536|864|Win32';
-  static const _tlist = <int>[
-    34, 44, 56, 61, 73, 29, 70, 45, 35, 49, //
-    38, 66, 51, 68, 28, 48, 64, 47, 30, 71, //
-    26, 55, 31, 69, 59, 40, 62, 63, 27, 72, //
-    41, 74, 57, 52, 42, 39, 33, 67, 53, 43, //
-    65, 46, 36, 24, 60, 32, 79, 80, 84, 85,
+  static const _fortnightEpoch = 1721836800000;
+  static const _alphabetS3 =
+      'ckdp1h4ZKsUB80/Mfvw36XIgR25+WQAlEi7NLboqYTOPuzmFjJnryx9HVGDaStCe';
+  static const _alphabetS4 =
+      'Dkdpgh2ZmsQB80/MfvV36XI1R45-WUAlEixNLwoqYTOPuzKFjJnry79HbGcaStCe';
+  static const _browserInfo = '1920|947|1920|1032|1920|1032|1920|1080|Win32';
+  static const _noiseMasks = [0x91, 0x42, 0x2C];
+  static const _dataMasks = [0x6E, 0xBD, 0xD3];
+  static const _fieldOrder = [
+    34, 44, 56, 61, 73, 29, 70, 45, 35, 49, 38, 66, 51, 68, 28, 48, 64, 47, //
+    30, 71, 26, 55, 31, 69, 59, 40, 62, 63, 27, 72, 41, 74, 57, 52, 42, 39, //
+    33, 67, 53, 43, 65, 46, 36, 24, 60, 32, 79, 80, 84, 85,
   ];
   static final Random _rng = Random.secure();
 
-  static String generate(String query, String form, String userAgent) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final u86 = List<int>.generate(8, (_) => _rng.nextInt(256));
-    final head = <int>[
-      0x01 | (_rng.nextInt(256) & 0xAA),
-      0x02 | (_rng.nextInt(256) & 0x55),
-      0x50 | (_rng.nextInt(256) & 0x2A),
-      0x02 | (_rng.nextInt(256) & 0x15),
-    ];
-    final x = List<int>.generate(32, (_) => _rng.nextInt(256));
-    final u88 = _buildU88(query, form, userAgent, now, u86);
-    final body = _transform(u88, x);
-    final plain = <int>[...u86, ...body];
-    final crypt = _rc4(const [211], plain);
-    return _base64Custom([...head, ...crypt], _s4);
-  }
-
-  static List<int> _buildU88(
+  static String sign(
     String query,
-    String form,
-    String userAgent,
-    int now,
-    List<int> u86,
-  ) {
-    final salted = query.endsWith(_salt);
-    final sm3 = _Sm3();
-    final u18 = sm3.sum(sm3.sum(utf8.encode(salted ? query : '$query$_salt')));
-    final u19 = sm3.sum(sm3.sum(utf8.encode('$form$_salt')));
-    final rc = _rc4(const [0, 129, 14], utf8.encode(userAgent.trim()));
-    final uaEncode = _base64Custom(rc, _s3);
-    final u21 = sm3.sum(utf8.encode(uaEncode));
+    String body,
+    String userAgent, {
+    int? now,
+    int Function(int)? nextInt,
+  }) {
+    final rng = nextInt ?? _nextInt;
+    final timestamp = now ?? DateTime.now().millisecondsSinceEpoch;
+    final fields = _fields(query, body, timestamp, userAgent);
 
-    const u16 = 129;
-    final ink = now - 1;
-    final u = List<int>.filled(88, 0);
-    u[8] = _pageId;
-    u[9] = _aid;
-    u[12] = 3;
-    u[14] = now;
-    u[16] = u16;
-    u[17] = 14;
-    u[22] = ink;
-    u[24] = 41;
-    u[26] = ((now - 1721836800000) ~/ 1000 ~/ 60 ~/ 60 ~/ 24 ~/ 14);
-    u[27] = 6;
-    u[28] = 3;
-    u[29] = now & 255;
-    u[30] = (now >> 8) & 255;
-    u[31] = (now >> 16) & 255;
-    u[32] = (now >> 24) & 255;
-    u[33] = (now >> 32) & 255;
-    u[34] = (now >> 40) & 255;
-    u[35] = u16 & 255;
-    u[36] = (u16 >> 8) & 255;
-    u[38] = 75;
-    u[39] = 0;
-    u[44] = u[17] & 255;
-    u[45] = (u[17] >> 8) & 255;
-    u[46] = (u[17] >> 16) & 255;
-    u[47] = (u[17] >> 24) & 255;
-    u[48] = u18[9] & 0xFF;
-    u[49] = u18[18] & 0xFF;
-    u[51] = 11;
-    u[52] = u19[10] & 0xFF;
-    u[53] = u19[19] & 0xFF;
-    u[55] = u19[4] & 0xFF;
-    u[56] = u21[11] & 0xFF;
-    u[57] = u21[21] & 0xFF;
-    u[59] = 12;
-    u[60] = ink & 255;
-    u[61] = (ink >> 8) & 255;
-    u[62] = (ink >> 16) & 255;
-    u[63] = (ink >> 24) & 255;
-    u[64] = (ink >> 32) & 255;
-    u[65] = (ink >> 40) & 255;
-    u[66] = u[12];
-    u[67] = _pageId & 255;
-    u[68] = (_pageId >> 8) & 255;
-    u[69] = (_pageId >> 16) & 255;
-    u[70] = (_pageId >> 24) & 255;
-    u[71] = _aid & 255;
-    u[72] = (_aid >> 8) & 255;
-    u[73] = (_aid >> 16) & 255;
-    u[74] = (_aid >> 24) & 255;
-
-    final envCodes = _env.codeUnits;
-    u[78] = envCodes.length;
-    u[79] = u[78] & 255;
-    u[80] = (u[78] >> 8) & 255;
-    final tail = '${(now + 3) & 255},';
-    final tailCodes = tail.codeUnits;
-    u[83] = tailCodes.length;
-    u[84] = u[83] & 255;
-    u[85] = (u[83] >> 8) & 255;
-
-    var checksum = u86[0];
-    for (var i = 1; i < 8; i++) {
-      checksum ^= u86[i];
-    }
-    for (final index in const [
-      24, 26, 27, 28, 29, 30, 31, 32, 33, 34, //
-      35, 36, 38, 39, 40, 41, 42, 43, 44, 45, //
-      46, 47, 48, 49, 51, 52, 53, 55, 56, 57, //
-      59, 60, 61, 62, 63, 64, 65, 66, 67, 68, //
-      69, 70, 71, 72, 73, 74, 79, 80, 84, 85,
-    ]) {
-      checksum ^= u[index];
-    }
-    u[87] = checksum & 255;
-
-    final out = <int>[
-      for (final index in _tlist) u[index],
-      ...envCodes,
-      ...tailCodes,
-      u[87],
+    final version = <int>[
+      ..._maskPair(rng, 1, 0, -1, -1),
+      ..._maskPair(rng, 1, 0, _probeNoise(rng), (rng(255) & 0x4D) | 0xB2),
     ];
-    return out;
+    var checksum = 0;
+    for (final b in version) {
+      checksum ^= b & 0xFF;
+    }
+    final plain = <int>[];
+    for (final index in _fieldOrder) {
+      final value = (fields[index] ?? 0) & 0xFF;
+      checksum ^= value;
+      plain.add(value);
+    }
+    final info = _jsBytes(_browserInfo);
+    plain.addAll(info);
+    final tail = _jsBytes('${(timestamp + 3) & 0xFF},');
+    plain.addAll(tail);
+    plain.add(checksum & 0xFF);
+
+    final header = _maskPair(rng, 3, 82, -1, rng(40));
+    final frame = _expandNoise(rng, plain);
+    final sealed = _rc4(const [_payloadKey], [...version, ...frame]);
+    return _b64([...header, ...sealed], _alphabetS4);
   }
 
-  static List<int> _transform(List<int> u88, List<int> x) {
-    final out = <int>[];
-    var xi = 0;
-    for (var i = 0; i < u88.length; i += 3) {
-      if (i + 2 < u88.length) {
-        final r = x[xi++] & 0xFF;
-        out.add((r & 145) | (u88[i] & 110));
-        out.add((r & 66) | (u88[i + 1] & 189));
-        out.add((r & 44) | (u88[i + 2] & 211));
-        out.add((u88[i] & 145) | (u88[i + 1] & 66) | (u88[i + 2] & 44));
-      } else {
-        out.add(u88[i]);
-        if (i + 1 < u88.length) out.add(u88[i + 1]);
+  static int _nextInt(int max) => _rng.nextInt(max);
+
+  static Map<int, int> _fields(
+    String query,
+    String body,
+    int now,
+    String userAgent,
+  ) {
+    final queryDigest = _digestTwice(query);
+    final bodyDigest = _digestTwice(body);
+    final uaDigest = _sm3(
+      utf8.encode(
+        _b64(_rc4(const [0, 1, 14], _jsBytes(userAgent.trim())), _alphabetS3),
+      ),
+    );
+    final fields = <int, int>{
+      24: 41,
+      26: ((now - _fortnightEpoch) ~/ (1000 * 60 * 60 * 24 * 14)) & 0xFF,
+      27: 6,
+      28: 3,
+      35: 1,
+      36: 0,
+      38: 0x21,
+      39: 0,
+      66: 3,
+    };
+    final info = _jsBytes(_browserInfo);
+    fields[79] = info.length & 0xFF;
+    fields[80] = (info.length >> 8) & 0xFF;
+    final tail = _jsBytes('${(now + 3) & 0xFF},');
+    fields[84] = tail.length & 0xFF;
+    fields[85] = (tail.length >> 8) & 0xFF;
+
+    void le(int first, int value, int count) {
+      for (var i = 0; i < count; i++) {
+        fields[first + i] = (value >> (8 * i)) & 0xFF;
       }
     }
+
+    le(29, now, 6);
+    le(44, 14, 4);
+    le(40, 0, 4);
+    le(60, now - 1, 6);
+    le(67, _pageId, 4);
+    le(71, _aid, 4);
+
+    void chain(
+      List<int> digest,
+      List<int> slots,
+      int i0,
+      int i1,
+      List<int> canary,
+    ) {
+      fields[slots[0]] = digest[i0];
+      fields[slots[1]] = digest[i1];
+      fields[slots[2]] = _canaryOf(digest, canary[1], canary[0], canary[2]);
+    }
+
+    chain(queryDigest, const [48, 49, 51], 9, 18, const [3, 11, 12]);
+    chain(bodyDigest, const [52, 53, 55], 10, 19, const [4, 8, 9]);
+    chain(uaDigest, const [56, 57, 59], 11, 21, const [5, 12, 13]);
+    return fields;
+  }
+
+  static List<int> _digestTwice(String text) {
+    final first = _sm3(utf8.encode('$text$_salt'));
+    return _sm3(first);
+  }
+
+  static List<int> _sm3(List<int> data) => _Sm3().sum(data);
+
+  static int _canaryOf(
+    List<int> digest,
+    int sentinel,
+    int offset,
+    int fallback,
+  ) {
+    for (var i = offset; i < digest.length; i++) {
+      if (digest[i] != sentinel) return digest[i];
+    }
+    return fallback & 0xFF;
+  }
+
+  static int _probeNoise(int Function(int) rng) {
+    var value = rng(240);
+    if (value > 109) value += value % 2 + 1;
+    return value & 0xFF;
+  }
+
+  static List<int> _maskPair(
+    int Function(int) rng,
+    int a,
+    int b,
+    int low,
+    int high,
+  ) {
+    final noise = rng(65535);
+    if (low < 0) low = noise & 0xFF;
+    if (high < 0) high = (noise >> 8) & 0xFF;
+    final l = low & 0xFF;
+    final h = high & 0xFF;
+    return [
+      (l & 0xAA) | (a & 0x55),
+      (l & 0x55) | (a & 0xAA),
+      (h & 0xAA) | (b & 0x55),
+      (h & 0x55) | (b & 0xAA),
+    ];
+  }
+
+  static List<int> _expandNoise(int Function(int) rng, List<int> body) {
+    final out = <int>[];
+    for (var offset = 0; offset < body.length; offset += 3) {
+      final end = offset + 3 < body.length ? offset + 3 : body.length;
+      final group = body.sublist(offset, end);
+      if (group.length < 3) {
+        out.add(group[0]);
+        if (group.length > 1 && group[1] != 0) out.add(group[1]);
+        continue;
+      }
+      final noise = rng(1000) & 0xFF;
+      for (var i = 0; i < 3; i++) {
+        out.add((noise & _noiseMasks[i]) | (group[i] & _dataMasks[i]));
+      }
+      out.add(
+        (group[0] & _noiseMasks[0]) |
+            (group[1] & _noiseMasks[1]) |
+            (group[2] & _noiseMasks[2]),
+      );
+    }
     return out;
   }
 
-  static List<int> _rc4(List<int> key, List<int> text) {
-    final s = List<int>.generate(256, (i) => 255 - i);
-    final k = List<int>.generate(256, (i) => key[i % key.length] & 0xFF);
+  static List<int> _rc4(List<int> key, List<int> data) {
+    final box = List<int>.generate(256, (i) => 255 - i);
     var j = 0;
     for (var i = 0; i < 256; i++) {
-      j = (j * s[i] + j + k[i]) % 256;
-      final temp = s[i];
-      s[i] = s[j];
-      s[j] = temp;
+      j = (j * box[i] + j + (key[i % key.length] & 0xFF)) % 256;
+      final temp = box[i];
+      box[i] = box[j];
+      box[j] = temp;
     }
-    final out = List<int>.filled(text.length, 0);
+    final out = List<int>.filled(data.length, 0);
     var i = 0;
     j = 0;
-    for (var n = 0; n < text.length; n++) {
+    for (var n = 0; n < data.length; n++) {
       i = (i + 1) % 256;
-      j = (j + s[i]) % 256;
-      final temp = s[i];
-      s[i] = s[j];
-      s[j] = temp;
-      out[n] = text[n] ^ s[(s[i] + s[j]) % 256];
+      j = (j + box[i]) % 256;
+      final temp = box[i];
+      box[i] = box[j];
+      box[j] = temp;
+      out[n] = data[n] ^ box[(box[i] + box[j]) % 256];
     }
     return out;
   }
 
-  static String _base64Custom(List<int> data, String table) {
-    final buffer = StringBuffer();
-    var i = 0;
-    while (i < data.length) {
-      final c1 = data[i++] & 0xFF;
-      final has2 = i < data.length;
-      final c2 = has2 ? data[i++] & 0xFF : -1;
-      final has3 = i < data.length;
-      final c3 = has3 ? data[i++] & 0xFF : -1;
-      var cc = c1 << 16;
-      if (c2 >= 0) cc |= c2 << 8;
-      if (c3 >= 0) cc |= c3;
-      buffer.write(table[(cc & 16515072) >> 18]);
-      buffer.write(table[(cc & 258048) >> 12]);
-      if (c2 >= 0) buffer.write(table[(cc & 4032) >> 6]);
-      if (c3 >= 0) buffer.write(table[cc & 63]);
-      if (c2 < 0) buffer.write('=');
-      if (c3 < 0) buffer.write('=');
+  static String _b64(List<int> data, String alphabet) {
+    final out = StringBuffer();
+    for (var offset = 0; offset < data.length; offset += 3) {
+      final end = offset + 3 < data.length ? offset + 3 : data.length;
+      final chunk = data.sublist(offset, end);
+      final b0 = chunk[0] & 0xFF;
+      final b1 = chunk.length > 1 ? chunk[1] & 0xFF : 0;
+      final b2 = chunk.length > 2 ? chunk[2] & 0xFF : 0;
+      final value = (b0 << 16) | (b1 << 8) | b2;
+      for (var i = 0; i <= chunk.length; i++) {
+        final shift = 18 - 6 * i;
+        out.write(alphabet[(value >> shift) & 0x3F]);
+      }
     }
-    return buffer.toString();
+    while (out.length % 4 != 0) {
+      out.write('=');
+    }
+    return out.toString();
+  }
+
+  static List<int> _jsBytes(String value) {
+    final out = <int>[];
+    for (final unit in value.codeUnits) {
+      if ((unit & 0xFF00) != 0) out.add((unit >> 8) & 0xFF);
+      out.add(unit & 0xFF);
+    }
+    return out;
   }
 }
 

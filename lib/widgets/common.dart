@@ -7,6 +7,30 @@ import 'package:flutter/material.dart';
 import '../services/avatar_cache.dart';
 import '../theme/app_theme.dart';
 
+/// 单独的应用图标：与各平台启动图标共用着色、圆角和单线 D 几何。
+class AppIcon extends StatelessWidget {
+  const AppIcon({super.key, this.size = 40});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: AppLogo.backgroundColor,
+        borderRadius: BorderRadius.circular(size * AppLogo.cornerRatio),
+      ),
+      child: CustomPaint(
+        size: Size.square(size),
+        painter: const MonogramD(color: AppLogo.foregroundColor),
+      ),
+    );
+  }
+}
+
 class AppLogo extends StatelessWidget {
   const AppLogo({super.key, this.compact = false, this.light = false});
 
@@ -28,19 +52,7 @@ class AppLogo extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: backgroundColor,
-            borderRadius: BorderRadius.circular(size * cornerRatio),
-          ),
-          child: CustomPaint(
-            size: Size.square(size),
-            painter: const MonogramD(color: foregroundColor),
-          ),
-        ),
+        AppIcon(size: size),
         if (!compact) ...[
           const SizedBox(width: 10),
           Text(
@@ -80,7 +92,10 @@ class MonogramD extends CustomPainter {
     final y1 = cy + r;
     final corner = math.min(t * 0.28, h * 0.05);
 
-    final outer = Path()
+    // 用 evenOdd 填充挖空内孔，不依赖 Path.combine 布尔运算：
+    // Web 渲染器上 difference 会失效，导致整个 D 变成实心。
+    final path = Path()
+      ..fillType = PathFillType.evenOdd
       ..moveTo(x0 + corner, y0)
       ..lineTo(xs, y0)
       ..arcToPoint(Offset(xs, y1), radius: Radius.circular(r))
@@ -88,15 +103,13 @@ class MonogramD extends CustomPainter {
       ..arcToPoint(Offset(x0, y1 - corner), radius: Radius.circular(corner))
       ..lineTo(x0, y0 + corner)
       ..arcToPoint(Offset(x0 + corner, y0), radius: Radius.circular(corner))
-      ..close();
-
-    final inner = Path()
+      ..close()
       ..moveTo(xs, y0 + t)
       ..arcToPoint(Offset(xs, y1 - t), radius: Radius.circular(r - t))
       ..close();
 
     canvas.drawPath(
-      Path.combine(PathOperation.difference, outer, inner),
+      path,
       Paint()
         ..color = color
         ..isAntiAlias = true,

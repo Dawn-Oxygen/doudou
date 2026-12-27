@@ -37,6 +37,8 @@ migrate_working_dir/
 .workbuddy/
 .screenshots/
 .trae-html-share-packages/
+.tmp/
+.trae/
 
 # Symbolication related
 app.*.symbols

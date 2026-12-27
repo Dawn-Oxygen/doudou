@@ -6,6 +6,7 @@ import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/login_sheet.dart';
 import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
 import 'user_list_screen.dart';
@@ -203,9 +204,30 @@ class _AuthorScreenState extends State<AuthorScreen> {
     );
   }
 
+  Future<void> _toggleFollow(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final ok = await controller.toggleAuthorFollow(
+      _author.id,
+      uid: _author.uid,
+      followStatus: _author.followStatus,
+    );
+    if (!ok && context.mounted) {
+      showAppSnackBar(context, controller.interactionError ?? '关注失败，请稍后重试');
+    }
+  }
+
   Widget _buildHeader(BuildContext context, AppController controller) {
     final colors = Theme.of(context).colorScheme;
-    final following = controller.isFollowingAuthor(_author.id);
+    final following = controller.isFollowingAuthor(
+      _author.id,
+      followStatus: _author.followStatus,
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: HeroCard(
@@ -308,26 +330,12 @@ class _AuthorScreenState extends State<AuthorScreen> {
                 Expanded(
                   child: following
                       ? FilledButton.tonalIcon(
-                          onPressed: () async {
-                            final ok = await controller.toggleAuthorFollow(
-                              _author.id,
-                            );
-                            if (!ok && context.mounted) {
-                              showAppSnackBar(context, '已在本机关注，抖音同步失败');
-                            }
-                          },
+                          onPressed: () => _toggleFollow(context, controller),
                           icon: const Icon(Icons.check_rounded, size: 18),
                           label: const Text('已关注'),
                         )
                       : FilledButton.icon(
-                          onPressed: () async {
-                            final ok = await controller.toggleAuthorFollow(
-                              _author.id,
-                            );
-                            if (!ok && context.mounted) {
-                              showAppSnackBar(context, '已在本机关注，抖音同步失败');
-                            }
-                          },
+                          onPressed: () => _toggleFollow(context, controller),
                           icon: const Icon(Icons.add_rounded, size: 18),
                           label: const Text('关注'),
                         ),

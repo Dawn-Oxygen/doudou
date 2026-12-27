@@ -88,6 +88,8 @@ class DouyinPassport {
     _cookies
       ..clear()
       ..addAll(_parseCookie(_web.sessionCookie));
+    // 登录前先登记本次登录使用的 P-256 公钥 Cookie，服务端据此签发票据。
+    _cookies.addAll(_web.ticketGuard.prepareLogin());
     _traceId = _hex(4);
     _verifyPortrait = '${_uuid()}.login';
     _verifyFp = _generateVerifyFp();
@@ -263,6 +265,8 @@ class DouyinPassport {
         '扫码已确认，但没有获取到登录 Cookie，请重试或改用粘贴 Cookie',
       );
     }
+    // 登录成功后把服务端票据与 sessionid 指纹绑定，后续接口请求才能签名。
+    _web.ticketGuard.bindSession(_cookieHeader);
     return _cookies.entries
         .where((entry) => entry.value.isNotEmpty)
         .map((entry) => '${entry.key}=${entry.value}')
@@ -431,29 +435,32 @@ class DouyinPassport {
       }
     }
     final raw = response.headers['set-cookie'];
-    if (raw == null || raw.isEmpty) return;
-    final pattern = RegExp(r'(?:^|,\s*)([A-Za-z0-9_\-]+)=([^;,\s]*)');
-    const attributes = {
-      'path',
-      'domain',
-      'expires',
-      'max-age',
-      'samesite',
-      'secure',
-      'httponly',
-      'version',
-      'comment',
-    };
-    for (final match in pattern.allMatches(raw)) {
-      final name = match.group(1) ?? '';
-      final value = match.group(2) ?? '';
-      if (name.isEmpty || attributes.contains(name.toLowerCase())) continue;
-      if (value.isEmpty || value == 'deleted') {
-        _cookies.remove(name);
-      } else {
-        _cookies[name] = Uri.decodeComponent(value);
+    if (raw != null && raw.isNotEmpty) {
+      final pattern = RegExp(r'(?:^|,\s*)([A-Za-z0-9_\-]+)=([^;,\s]*)');
+      const attributes = {
+        'path',
+        'domain',
+        'expires',
+        'max-age',
+        'samesite',
+        'secure',
+        'httponly',
+        'version',
+        'comment',
+      };
+      for (final match in pattern.allMatches(raw)) {
+        final name = match.group(1) ?? '';
+        final value = match.group(2) ?? '';
+        if (name.isEmpty || attributes.contains(name.toLowerCase())) continue;
+        if (value.isEmpty || value == 'deleted') {
+          _cookies.remove(name);
+        } else {
+          _cookies[name] = Uri.decodeComponent(value);
+        }
       }
     }
+    // 票据可能在响应头里，也可能随 Set-Cookie 下发；扫码阶段两者都捕获。
+    _web.ticketGuard.capture(response.headers, _cookies, allowCookie: true);
   }
 
   /// Web 端把抖音域名映射回同源代理路径，避免浏览器跨域。

@@ -73,8 +73,24 @@ Future<AppController> _pumpSettings(
   return controller;
 }
 
-Future<void> _revealSetting(WidgetTester tester, Finder target) async {
-  final scrollable = find.byType(Scrollable).first;
+bool _isWide(WidgetTester tester) =>
+    tester.view.physicalSize.width / tester.view.devicePixelRatio >= 840;
+
+Finder _mainScrollable() => find.descendant(
+  of: find.byKey(const ValueKey('settings_list')),
+  matching: find.byType(Scrollable),
+);
+
+Finder _detailScrollable(String category) => find.descendant(
+  of: find.byKey(ValueKey('settings_detail_$category')),
+  matching: find.byType(Scrollable),
+);
+
+Future<void> _revealIn(
+  WidgetTester tester,
+  Finder scrollable,
+  Finder target,
+) async {
   if (target.evaluate().isEmpty) {
     tester.state<ScrollableState>(scrollable).position.jumpTo(0);
     await tester.pumpAndSettle();
@@ -85,13 +101,50 @@ Future<void> _revealSetting(WidgetTester tester, Finder target) async {
   expect(tester.takeException(), isNull);
 }
 
-Future<void> _tapSetting(WidgetTester tester, String key) async {
+Future<void> _openCategory(WidgetTester tester, String category) async {
+  if (!_isWide(tester) && find.byType(BackButton).evaluate().isNotEmpty) {
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+  }
+  final tile = find.byKey(ValueKey('settings_category_$category'));
+  await _revealIn(tester, _mainScrollable(), tile);
+  await tester.tap(tile);
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
+}
+
+Future<void> _tapSetting(
+  WidgetTester tester,
+  String category,
+  String key,
+) async {
+  await _openCategory(tester, category);
   final target = find.byKey(ValueKey(key));
-  await _revealSetting(tester, target);
+  await _revealIn(tester, _detailScrollable(category), target);
   await tester.tap(target);
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
 }
+
+Future<void> _selectOption(
+  WidgetTester tester,
+  String category,
+  String tileKey,
+  String optionKey,
+) async {
+  await _tapSetting(tester, category, tileKey);
+  final option = find.byKey(ValueKey(optionKey));
+  expect(option, findsOneWidget);
+  await tester.ensureVisible(option);
+  await tester.pumpAndSettle();
+  await tester.tap(option);
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
+}
+
+Switch _switchOf(WidgetTester tester, String key) => tester.widget<Switch>(
+  find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(Switch)),
+);
 
 Future<void> _expectStoredPreferences(AppPreferences expected) async {
   final stored = await SharedPreferences.getInstance();
@@ -104,14 +157,14 @@ Future<void> _changeTheme(
   ThemeMode mode,
   String label,
 ) async {
-  final control = find.byType(SegmentedButton<ThemeMode>);
-  await _revealSetting(tester, control);
-  final option = find.descendant(of: control, matching: find.text(label));
-  await tester.ensureVisible(option);
-  await tester.tap(option);
-  await tester.pumpAndSettle();
+  await _selectOption(
+    tester,
+    'appearance',
+    'settings_theme_mode',
+    'settings_theme_mode_${mode.name}',
+  );
   expect(controller.themeMode, mode);
-  expect(tester.takeException(), isNull);
+  expect(find.textContaining('当前：$label'), findsWidgets);
 }
 
 void main() {
@@ -135,6 +188,28 @@ void main() {
         await _changeTheme(tester, controller, ThemeMode.system, '跟随系统');
       });
     }
+
+    testWidgets('wide layout keeps category list beside the selected detail', (
+      tester,
+    ) async {
+      final controller = await _pumpSettings(
+        tester,
+        size: const Size(1440, 900),
+      );
+      expect(find.byKey(const ValueKey('settings_list')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings_category_appearance')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('settings_theme_mode')), findsOneWidget);
+      expect(find.byType(BackButton), findsNothing);
+
+      await _openCategory(tester, 'playback');
+      expect(find.byKey(const ValueKey('settings_list')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings_auto_play')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings_theme_mode')), findsNothing);
+      expect(controller.themeMode, ThemeMode.system);
+    });
   });
 
   group('$SettingsScreen customization controls', () {
@@ -143,153 +218,117 @@ void main() {
     ) async {
       final controller = await _pumpSettings(tester);
       var expected = const AppPreferences();
-      expect(find.text('接口与设置'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
       expect(controller.preferences.toJson(), expected.toJson());
       final navigationIndex = controller.navigationIndex;
 
       for (final page in StartupPage.values) {
-        final key = 'settings_startup_${page.name}';
-        await _tapSetting(tester, key);
+        await _selectOption(
+          tester,
+          'layout',
+          'settings_startup',
+          'settings_startup_${page.name}',
+        );
         expected = expected.copyWith(startupPage: page);
         expect(controller.preferences.toJson(), expected.toJson());
         expect(controller.navigationIndex, navigationIndex);
-        final target = find.byKey(ValueKey(key));
-        final chip = tester.widget<ChoiceChip>(target);
-        expect(chip.selected, isTrue);
-        expect(chip.showCheckmark, isTrue);
-        expect(
-          find.descendant(of: target, matching: find.text(page.label)),
-          findsOneWidget,
-        );
+        expect(find.textContaining('当前：${page.label}'), findsWidgets);
         await _expectStoredPreferences(expected);
       }
       for (final color in AppColor.values) {
-        final key = 'settings_color_${color.name}';
-        await _tapSetting(tester, key);
+        await _selectOption(
+          tester,
+          'appearance',
+          'settings_color',
+          'settings_color_${color.name}',
+        );
         expected = expected.copyWith(color: color);
         expect(controller.preferences.toJson(), expected.toJson());
-        final target = find.byKey(ValueKey(key));
-        final chip = tester.widget<ChoiceChip>(target);
-        expect(chip.selected, isTrue);
-        expect(chip.showCheckmark, isTrue);
-        expect(
-          find.descendant(of: target, matching: find.text(color.label)),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(
-            of: target,
-            matching: find.byWidgetPredicate(
-              (widget) =>
-                  widget is Container &&
-                  widget.decoration is BoxDecoration &&
-                  (widget.decoration! as BoxDecoration).color == color.seed &&
-                  (widget.decoration! as BoxDecoration).shape ==
-                      BoxShape.circle,
-            ),
-          ),
-          findsOneWidget,
-        );
+        expect(find.textContaining('当前：${color.label}'), findsWidgets);
+        await _expectStoredPreferences(expected);
       }
       for (final scale in AppPreferences.textScales) {
-        final key = 'settings_text_scale_${(scale * 100).round()}';
-        await _tapSetting(tester, key);
+        final percent = (scale * 100).round();
+        await _selectOption(
+          tester,
+          'appearance',
+          'settings_text_scale',
+          'settings_text_scale_$percent',
+        );
         expected = expected.copyWith(textScale: scale);
         expect(controller.preferences.toJson(), expected.toJson());
+        final tile = find.byKey(const ValueKey('settings_text_scale'));
+        await _revealIn(tester, _detailScrollable('appearance'), tile);
         expect(
-          tester.widget<ChoiceChip>(find.byKey(ValueKey(key))).selected,
-          isTrue,
-        );
-        expect(
-          MediaQuery.textScalerOf(tester.element(find.byKey(ValueKey(key))))
-              .scale(10),
+          MediaQuery.textScalerOf(tester.element(tile)).scale(10),
           closeTo(10 * scale, 0.001),
         );
+        await _expectStoredPreferences(expected);
       }
       for (final value in [false, true]) {
-        await _tapSetting(tester, 'settings_auto_play');
+        await _tapSetting(tester, 'playback', 'settings_auto_play');
         expected = expected.copyWith(autoPlay: value);
         expect(controller.preferences.toJson(), expected.toJson());
-        expect(
-          tester
-              .widget<SwitchListTile>(
-                find.byKey(const ValueKey('settings_auto_play')),
-              )
-              .value,
-          value,
-        );
+        expect(_switchOf(tester, 'settings_auto_play').value, value);
         await _expectStoredPreferences(expected);
-        await _tapSetting(tester, 'settings_loop_playback');
+        await _tapSetting(tester, 'playback', 'settings_loop_playback');
         expected = expected.copyWith(loopPlayback: value);
         expect(controller.preferences.toJson(), expected.toJson());
-        expect(
-          tester
-              .widget<SwitchListTile>(
-                find.byKey(const ValueKey('settings_loop_playback')),
-              )
-              .value,
-          value,
-        );
+        expect(_switchOf(tester, 'settings_loop_playback').value, value);
         await _expectStoredPreferences(expected);
       }
       for (final speed in AppPreferences.playbackSpeeds) {
-        final key = 'settings_playback_speed_$speed';
-        await _tapSetting(tester, key);
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_playback_speed',
+          'settings_playback_speed_$speed',
+        );
         expected = expected.copyWith(playbackSpeed: speed);
         expect(controller.preferences.toJson(), expected.toJson());
-        final target = find.byKey(ValueKey(key));
-        final chip = tester.widget<ChoiceChip>(target);
-        expect(chip.selected, isTrue);
-        expect(chip.showCheckmark, isTrue);
-        expect(
-          find.descendant(of: target, matching: find.text('$speed×')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('当前：$speed×'), findsWidgets);
         await _expectStoredPreferences(expected);
       }
       for (final fit in VideoFit.values) {
-        final key = 'settings_video_fit_${fit.name}';
-        await _tapSetting(tester, key);
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_video_fit',
+          'settings_video_fit_${fit.name}',
+        );
         expected = expected.copyWith(videoFit: fit);
         expect(controller.preferences.toJson(), expected.toJson());
-        final target = find.byKey(ValueKey(key));
-        final chip = tester.widget<ChoiceChip>(target);
-        expect(chip.selected, isTrue);
-        expect(chip.showCheckmark, isTrue);
-        expect(
-          find.descendant(of: target, matching: find.text(fit.label)),
-          findsOneWidget,
-        );
+        expect(find.textContaining('当前：${fit.label}'), findsWidgets);
         await _expectStoredPreferences(expected);
       }
       for (final density in GridDensity.values) {
-        final key = 'settings_grid_${density.name}';
-        await _tapSetting(tester, key);
+        await _selectOption(
+          tester,
+          'layout',
+          'settings_grid',
+          'settings_grid_${density.name}',
+        );
         expected = expected.copyWith(gridDensity: density);
         expect(controller.preferences.toJson(), expected.toJson());
-        expect(
-          tester.widget<ChoiceChip>(find.byKey(ValueKey(key))).selected,
-          isTrue,
-        );
+        expect(find.textContaining('当前：${density.label}'), findsWidgets);
+        await _expectStoredPreferences(expected);
       }
       for (final value in [false, true]) {
-        await _tapSetting(tester, 'settings_show_post_details');
+        await _tapSetting(tester, 'layout', 'settings_show_post_details');
         expected = expected.copyWith(showPostDetails: value);
         expect(controller.preferences.toJson(), expected.toJson());
-        expect(
-          tester
-              .widget<SwitchListTile>(
-                find.byKey(const ValueKey('settings_show_post_details')),
-              )
-              .value,
-          value,
-        );
-        await _tapSetting(tester, 'settings_record_watch_history');
+        expect(_switchOf(tester, 'settings_show_post_details').value, value);
+        await _tapSetting(tester, 'records', 'settings_record_watch_history');
         expected = expected.copyWith(recordWatchHistory: value);
         expect(controller.preferences.toJson(), expected.toJson());
-        await _tapSetting(tester, 'settings_record_search_history');
+        expect(_switchOf(tester, 'settings_record_watch_history').value, value);
+        await _tapSetting(tester, 'records', 'settings_record_search_history');
         expected = expected.copyWith(recordSearchHistory: value);
         expect(controller.preferences.toJson(), expected.toJson());
+        expect(
+          _switchOf(tester, 'settings_record_search_history').value,
+          value,
+        );
       }
       final stored = await SharedPreferences.getInstance();
       expect(
@@ -311,7 +350,12 @@ void main() {
       controller.setNavigationIndex(2);
       await tester.pumpAndSettle();
       for (final page in StartupPage.values) {
-        await _tapSetting(tester, 'settings_startup_${page.name}');
+        await _selectOption(
+          tester,
+          'layout',
+          'settings_startup',
+          'settings_startup_${page.name}',
+        );
         final expected = initial.copyWith(startupPage: page);
         expect(controller.preferences.toJson(), expected.toJson());
         expect(controller.navigationIndex, 2);
@@ -329,8 +373,8 @@ void main() {
           'search_history': <String>['已有搜索'],
         },
       );
-      await _tapSetting(tester, 'settings_record_watch_history');
-      await _tapSetting(tester, 'settings_record_search_history');
+      await _tapSetting(tester, 'records', 'settings_record_watch_history');
+      await _tapSetting(tester, 'records', 'settings_record_search_history');
       expect(controller.preferences.recordWatchHistory, isFalse);
       expect(controller.preferences.recordSearchHistory, isFalse);
       await controller.recordHistory(
@@ -362,10 +406,6 @@ void main() {
       final unchanged = <String, Object>{
         'douyin_proxy': 'https://proxy.example.test',
         'douyin_cookie': 'ttwid=test; sessionid=private-test-session;',
-        'profile_name': '自定义名字',
-        'profile_bio': '自定义简介',
-        'saved_posts': <String>['existing-post'],
-        'saved_snapshots': jsonEncode([_historyPost.toJson()]),
         'history_posts': jsonEncode([_historyPost.toJson()]),
         'search_history': <String>['已有搜索'],
       };
@@ -381,7 +421,7 @@ void main() {
       final before = {for (final key in stored.getKeys()) key: stored.get(key)};
       final navigationIndex = controller.navigationIndex;
 
-      await _tapSetting(tester, 'settings_reset_defaults');
+      await _tapSetting(tester, 'records', 'settings_reset_defaults');
       expect(
         find.byKey(const ValueKey('settings_reset_dialog')),
         findsOneWidget,
@@ -398,7 +438,7 @@ void main() {
       }, before);
       expect(find.byKey(const ValueKey('settings_reset_dialog')), findsNothing);
 
-      await _tapSetting(tester, 'settings_reset_defaults');
+      await _tapSetting(tester, 'records', 'settings_reset_defaults');
       await tester.tap(find.byKey(const ValueKey('settings_reset_confirm')));
       await tester.pumpAndSettle();
       expect(controller.preferences.toJson(), const AppPreferences().toJson());
@@ -412,9 +452,10 @@ void main() {
       }
       expect(controller.baseUrl, 'https://proxy.example.test');
       expect(controller.hasCookie, isTrue);
-      expect(controller.profileName, '自定义名字');
-      expect(controller.profileBio, '自定义简介');
-      expect(controller.savedPosts.map((post) => post.id), ['existing-post']);
+      expect(stored.containsKey('profile_name'), isFalse);
+      expect(stored.containsKey('profile_bio'), isFalse);
+      expect(stored.containsKey('saved_posts'), isFalse);
+      expect(stored.containsKey('saved_snapshots'), isFalse);
       expect(controller.historyPosts.map((post) => post.id), ['existing-post']);
       expect(controller.searchHistory, ['已有搜索']);
       expect(tester.takeException(), isNull);
@@ -430,63 +471,90 @@ void main() {
       );
       await _changeTheme(tester, controller, ThemeMode.dark, '深色');
       for (final color in AppColor.values) {
-        await _tapSetting(tester, 'settings_color_${color.name}');
+        await _selectOption(
+          tester,
+          'appearance',
+          'settings_color',
+          'settings_color_${color.name}',
+        );
         expect(controller.preferences.color, color);
       }
       for (final scale in AppPreferences.textScales) {
-        await _tapSetting(
+        final percent = (scale * 100).round();
+        await _selectOption(
           tester,
-          'settings_text_scale_${(scale * 100).round()}',
+          'appearance',
+          'settings_text_scale',
+          'settings_text_scale_$percent',
         );
         expect(controller.preferences.textScale, scale);
       }
-      final scaleControl = find.byKey(
-        const ValueKey('settings_text_scale_130'),
-      );
+      final scaleTile = find.byKey(const ValueKey('settings_text_scale'));
+      await _revealIn(tester, _detailScrollable('appearance'), scaleTile);
       expect(
-        MediaQuery.textScalerOf(tester.element(scaleControl)).scale(10),
+        MediaQuery.textScalerOf(tester.element(scaleTile)).scale(10),
         closeTo(26, 0.001),
       );
       final navigationIndex = controller.navigationIndex;
       for (final page in StartupPage.values) {
-        await _tapSetting(tester, 'settings_startup_${page.name}');
+        await _selectOption(
+          tester,
+          'layout',
+          'settings_startup',
+          'settings_startup_${page.name}',
+        );
         expect(controller.preferences.startupPage, page);
         expect(controller.navigationIndex, navigationIndex);
         expect(controller.preferences.textScale, 1.3);
       }
       for (final value in [false, true, false]) {
-        await _tapSetting(tester, 'settings_auto_play');
+        await _tapSetting(tester, 'playback', 'settings_auto_play');
         expect(controller.preferences.autoPlay, value);
-        await _tapSetting(tester, 'settings_loop_playback');
+        await _tapSetting(tester, 'playback', 'settings_loop_playback');
         expect(controller.preferences.loopPlayback, value);
       }
       for (final speed in AppPreferences.playbackSpeeds) {
-        await _tapSetting(tester, 'settings_playback_speed_$speed');
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_playback_speed',
+          'settings_playback_speed_$speed',
+        );
         expect(controller.preferences.playbackSpeed, speed);
       }
       for (final fit in [VideoFit.cover, VideoFit.contain]) {
-        await _tapSetting(tester, 'settings_video_fit_${fit.name}');
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_video_fit',
+          'settings_video_fit_${fit.name}',
+        );
         expect(controller.preferences.videoFit, fit);
       }
       await _expectStoredPreferences(controller.preferences);
       for (final density in GridDensity.values) {
-        await _tapSetting(tester, 'settings_grid_${density.name}');
+        await _selectOption(
+          tester,
+          'layout',
+          'settings_grid',
+          'settings_grid_${density.name}',
+        );
         expect(controller.preferences.gridDensity, density);
       }
-      await _tapSetting(tester, 'settings_show_post_details');
-      await _tapSetting(tester, 'settings_record_watch_history');
-      await _tapSetting(tester, 'settings_record_search_history');
+      await _tapSetting(tester, 'layout', 'settings_show_post_details');
+      await _tapSetting(tester, 'records', 'settings_record_watch_history');
+      await _tapSetting(tester, 'records', 'settings_record_search_history');
       expect(controller.preferences.showPostDetails, isFalse);
       expect(controller.preferences.recordWatchHistory, isFalse);
       expect(controller.preferences.recordSearchHistory, isFalse);
       final customized = controller.preferences.toJson();
-      await _tapSetting(tester, 'settings_reset_defaults');
+      await _tapSetting(tester, 'records', 'settings_reset_defaults');
       await tester.tap(find.byKey(const ValueKey('settings_reset_cancel')));
       await tester.pumpAndSettle();
       expect(controller.preferences.toJson(), customized);
       expect(controller.themeMode, ThemeMode.dark);
       expect(tester.takeException(), isNull);
-      await _tapSetting(tester, 'settings_reset_defaults');
+      await _tapSetting(tester, 'records', 'settings_reset_defaults');
       await tester.tap(find.byKey(const ValueKey('settings_reset_confirm')));
       await tester.pumpAndSettle();
       expect(controller.preferences.toJson(), const AppPreferences().toJson());
@@ -494,14 +562,107 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('设置项支持搜索并跳转到对应分类', (tester) async {
+      final controller = await _pumpSettings(tester);
+      expect(find.byKey(const ValueKey('settings_search')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('settings_search')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_search_field')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_search_results')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('settings_search_field')),
+        '网格',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_search_result_grid')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_search_result_theme_mode')),
+        findsNothing,
+      );
+      expect(find.text('内容与布局'), findsWidgets);
+      await tester.tap(
+        find.byKey(const ValueKey('settings_search_result_grid')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_detail_layout')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('settings_grid')), findsOneWidget);
+      expect(controller.preferences.gridDensity, GridDensity.standard);
+    });
+
+    testWidgets('设置搜索支持关键词别名与无结果提示', (tester) async {
+      await _pumpSettings(tester);
+      await tester.tap(find.byKey(const ValueKey('settings_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('settings_search_field')),
+        '倍速',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_search_result_playback_speed')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_search_result_grid')),
+        findsNothing,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('settings_search_field')),
+        '不存在的设置项',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_search_empty')),
+        findsOneWidget,
+      );
+      expect(find.text('没有找到相关设置'), findsOneWidget);
+    });
+
+    testWidgets('宽屏设置搜索直接切换到对应分类', (tester) async {
+      await _pumpSettings(tester, size: const Size(1440, 900));
+      await tester.tap(find.byKey(const ValueKey('settings_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('settings_search_field')),
+        '网格',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('settings_search_result_grid')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings_list')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings_detail_layout')),
+        findsOneWidget,
+      );
+      expect(find.text('内容与布局'), findsWidgets);
+      expect(find.byType(BackButton), findsNothing);
+    });
+
     testWidgets('沉浸模式开关写入偏好并可恢复', (tester) async {
       final controller = await _pumpSettings(tester);
 
-      await _tapSetting(tester, 'settings_immersive_mode');
+      await _tapSetting(tester, 'appearance', 'settings_immersive_mode');
       expect(controller.preferences.immersiveMode, isTrue);
+      expect(_switchOf(tester, 'settings_immersive_mode').value, isTrue);
       await _expectStoredPreferences(controller.preferences);
 
-      await _tapSetting(tester, 'settings_immersive_mode');
+      await _tapSetting(tester, 'appearance', 'settings_immersive_mode');
       expect(controller.preferences.immersiveMode, isFalse);
       await _expectStoredPreferences(controller.preferences);
     });
@@ -509,11 +670,12 @@ void main() {
     testWidgets('动态取色开关写入偏好并可关闭', (tester) async {
       final controller = await _pumpSettings(tester);
 
-      await _tapSetting(tester, 'settings_dynamic_color');
+      await _tapSetting(tester, 'appearance', 'settings_dynamic_color');
       expect(controller.preferences.dynamicColor, isTrue);
+      expect(_switchOf(tester, 'settings_dynamic_color').value, isTrue);
       await _expectStoredPreferences(controller.preferences);
 
-      await _tapSetting(tester, 'settings_dynamic_color');
+      await _tapSetting(tester, 'appearance', 'settings_dynamic_color');
       expect(controller.preferences.dynamicColor, isFalse);
       await _expectStoredPreferences(controller.preferences);
       expect(controller.themeSeedColor, controller.preferences.color.seed);
@@ -522,15 +684,16 @@ void main() {
     testWidgets('自动连播开关写入偏好并禁用单条循环', (tester) async {
       final controller = await _pumpSettings(tester);
 
-      await _tapSetting(tester, 'settings_auto_play_next');
+      await _tapSetting(tester, 'playback', 'settings_auto_play_next');
       expect(controller.preferences.autoPlayNext, isTrue);
       await _expectStoredPreferences(controller.preferences);
 
       final loop = find.byKey(const ValueKey('settings_loop_playback'));
-      await _revealSetting(tester, loop);
-      expect(tester.widget<SwitchListTile>(loop).onChanged, isNull);
+      await _revealIn(tester, _detailScrollable('playback'), loop);
+      expect(_switchOf(tester, 'settings_loop_playback').onChanged, isNull);
+      expect(find.text('自动连播已开启，当前不会单条循环。'), findsOneWidget);
 
-      await _tapSetting(tester, 'settings_auto_play_next');
+      await _tapSetting(tester, 'playback', 'settings_auto_play_next');
       expect(controller.preferences.autoPlayNext, isFalse);
       await _expectStoredPreferences(controller.preferences);
     });

@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_preferences.dart';
-import '../models/collection_folder.dart';
 import '../models/im_models.dart';
 import '../models/live_room.dart';
 import '../models/trending_board.dart';
@@ -49,24 +48,24 @@ class AppController extends ChangeNotifier {
   final List<VideoPost> _posts = <VideoPost>[];
   final List<VideoPost> _followingPosts = <VideoPost>[];
   final Set<String> _imported = <String>{};
-  final Set<String> _liked = <String>{};
-  final Set<String> _saved = <String>{};
-  final Set<String> _following = <String>{};
   final Set<String> _hiddenPosts = <String>{};
   final Set<String> _hiddenAuthors = <String>{};
   final Map<String, int> _progress = <String, int>{};
+
+  /// 仅缓存本次登录会话中写接口已确认的状态；不持久化，也不代表未登录状态。
+  final Map<String, bool> _confirmedLiked = <String, bool>{};
+  final Map<String, bool> _confirmedSaved = <String, bool>{};
+  final Map<String, int> _confirmedLikeCounts = <String, int>{};
+  final Map<String, int> _confirmedFollowStatus = <String, int>{};
+  String? _interactionError;
 
   /// 本机已读标记：会话 id → 已读到的最后一条消息 id。
   ///
   /// 抖音 Web 私信接口没有公开的已读上报命令，这里在本机保持已读，
   /// 直到出现比标记更新的消息才恢复未读。
   final Map<String, String> _readMarks = <String, String>{};
-  final Map<String, VideoPost> _likedSnapshots = <String, VideoPost>{};
-  final Map<String, VideoPost> _savedSnapshots = <String, VideoPost>{};
   final List<VideoPost> _history = <VideoPost>[];
   final List<String> _searchHistory = <String>[];
-  final List<CollectionFolder> _folders = <CollectionFolder>[];
-  int _folderSeq = 0;
   static const _historyLimit = 100;
   static const _searchHistoryLimit = 10;
   static const _progressLimit = 200;
@@ -88,8 +87,6 @@ class AppController extends ChangeNotifier {
   String? _followingError;
   String? _feedError;
   String _connectionLabel = '抖音 Web 接口 · 免登录';
-  String _profileName = '抖音访客';
-  String _profileBio = '用抖抖，发现值得停留的瞬间。';
   String _userCookie = '';
   final themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.system);
   final preferencesNotifier = ValueNotifier<AppPreferences>(
@@ -128,14 +125,9 @@ class AppController extends ChangeNotifier {
   String get connectionLabel => _connectionLabel;
   String get baseUrl => api.baseUrl;
   ThemeMode get themeMode => themeModeNotifier.value;
-  String get profileName => _profileName;
-  String get profileBio => _profileBio;
-  Set<String> get saved => Set.unmodifiable(_saved);
-  List<VideoPost> get likedPosts => _collected(_liked, _likedSnapshots);
-  List<VideoPost> get savedPosts => _collected(_saved, _savedSnapshots);
+  String? get interactionError => _interactionError;
   List<VideoPost> get historyPosts => List.unmodifiable(_history);
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
-  List<CollectionFolder> get folders => List.unmodifiable(_folders);
   bool get hasHistory => _history.isNotEmpty;
   Set<String> get hiddenPosts => Set.unmodifiable(_hiddenPosts);
   Set<String> get hiddenAuthors => Set.unmodifiable(_hiddenAuthors);
@@ -196,6 +188,9 @@ class AppController extends ChangeNotifier {
     if (cookie.isNotEmpty) {
       try {
         api.setUserCookie(cookie);
+        api.restoreTicketGuardState(
+          preferences.getString('douyin_ticket_guard'),
+        );
         _userCookie = cookie;
         _connectionLabel = 'Cookie 登录 · 待连接';
       } on DouyinApiException {
@@ -204,32 +199,29 @@ class AppController extends ChangeNotifier {
     }
     await preferences.remove('dtk_base_url');
     await preferences.remove('dtk_api_key');
-    _liked.addAll(preferences.getStringList('liked_posts') ?? const []);
-    _saved.addAll(preferences.getStringList('saved_posts') ?? const []);
-    _following.addAll(
-      preferences.getStringList('following_authors') ?? const [],
-    );
+    await preferences.remove('profile_name');
+    await preferences.remove('profile_bio');
+    // 旧版本本机互动记录与本地收藏夹一律清除，不再恢复或展示。
+    for (final key in const [
+      'liked_posts',
+      'saved_posts',
+      'following_authors',
+      'liked_snapshots',
+      'saved_snapshots',
+      'collection_folders',
+    ]) {
+      await preferences.remove(key);
+    }
     _hiddenPosts.addAll(preferences.getStringList('hidden_posts') ?? const []);
     _hiddenAuthors.addAll(
       preferences.getStringList('hidden_authors') ?? const [],
     );
     _progress.addAll(_readProgress(preferences));
     _readMarks.addAll(_readStringMap(preferences, 'im_read_marks'));
-    for (final post in _readPosts(preferences, 'liked_snapshots')) {
-      _likedSnapshots[post.id] = post;
-      _liked.add(post.id);
-    }
-    for (final post in _readPosts(preferences, 'saved_snapshots')) {
-      _savedSnapshots[post.id] = post;
-      _saved.add(post.id);
-    }
     _history.addAll(_readPosts(preferences, 'history_posts'));
     _searchHistory.addAll(
       preferences.getStringList('search_history') ?? const [],
     );
-    _folders.addAll(_readFolders(preferences, 'collection_folders'));
-    _profileName = preferences.getString('profile_name') ?? _profileName;
-    _profileBio = preferences.getString('profile_bio') ?? _profileBio;
     themeModeNotifier.value = switch (preferences.getString('theme_mode')) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
@@ -316,94 +308,131 @@ class AppController extends ChangeNotifier {
     await _preferences?.remove('theme_mode');
   }
 
-  Future<void> saveProfile({required String name, required String bio}) async {
-    _profileName = name;
-    _profileBio = bio;
-    notifyListeners();
-    await _preferences?.setString('profile_name', name);
-    await _preferences?.setString('profile_bio', bio);
-  }
-
   void setNavigationIndex(int value) {
     if (_navigationIndex == value) return;
     _navigationIndex = value;
     notifyListeners();
   }
 
-  bool isLiked(VideoPost post) => _liked.contains(post.id);
-  bool isSaved(VideoPost post) => _saved.contains(post.id);
-  bool isFollowing(VideoPost post) => _following.contains(post.author.id);
+  bool isLiked(VideoPost post) =>
+      hasCookie && (_confirmedLiked[post.id] ?? post.liked);
+
+  bool isSaved(VideoPost post) =>
+      hasCookie && (_confirmedSaved[post.id] ?? post.saved);
+
+  bool isFollowing(VideoPost post) =>
+      isFollowingAuthor(post.author.id, followStatus: post.author.followStatus);
+
+  bool isFollowingAuthor(String authorId, {int followStatus = 0}) =>
+      hasCookie &&
+      authorId.isNotEmpty &&
+      (_confirmedFollowStatus[authorId] ?? followStatus) != 0;
+
+  /// 服务端 `digg_count` 已包含当前账号的点赞，只有写接口确认后才增减计数。
+  int likeCountOf(VideoPost post) => hasCookie
+      ? (_confirmedLikeCounts[post.id] ?? post.likeCount)
+      : post.likeCount;
 
   Future<bool> toggleLike(VideoPost post) async {
-    final liked = _toggle(_liked, post.id);
-    if (liked) {
-      _likedSnapshots[post.id] = post;
-    } else {
-      _likedSnapshots.remove(post.id);
-    }
-    notifyListeners();
-    await _persistSet('liked_posts', _liked);
-    await _persistPosts('liked_snapshots', _likedSnapshots.values);
-    if (!hasCookie || post.id.isEmpty) return true;
-    try {
-      await api.likePost(post.id, liked);
-      return true;
-    } catch (_) {
-      // 写接口被风控或未确认时回滚，避免本地显示已点赞而服务端没有生效。
-      if (liked) {
-        _liked.remove(post.id);
-        _likedSnapshots.remove(post.id);
-      } else {
-        _liked.add(post.id);
-        _likedSnapshots[post.id] = post;
-      }
+    if (!hasCookie) {
+      _interactionError = '请先登录抖音后再点赞';
       notifyListeners();
-      await _persistSet('liked_posts', _liked);
-      await _persistPosts('liked_snapshots', _likedSnapshots.values);
+      return false;
+    }
+    if (post.id.isEmpty) {
+      _interactionError = '作品标识缺失，无法点赞';
+      notifyListeners();
+      return false;
+    }
+    final target = !isLiked(post);
+    try {
+      await api.likePost(post.id, target);
+      _confirmedLiked[post.id] = target;
+      final nextCount = likeCountOf(post) + (target ? 1 : -1);
+      _confirmedLikeCounts[post.id] = nextCount < 0 ? 0 : nextCount;
+      _interactionError = null;
+      notifyListeners();
+      return true;
+    } catch (error) {
+      _interactionError = _interactionMessage(error, '点赞失败，请稍后重试');
+      notifyListeners();
       return false;
     }
   }
 
   Future<bool> toggleSave(VideoPost post) async {
-    final previousFolders = List<CollectionFolder>.of(_folders);
-    final removed = !_toggle(_saved, post.id);
-    if (!removed) {
-      _savedSnapshots[post.id] = post;
-    } else {
-      _savedSnapshots.remove(post.id);
-      for (var index = 0; index < _folders.length; index++) {
-        final folder = _folders[index];
-        if (!folder.postIds.contains(post.id)) continue;
-        _folders[index] = folder.copyWith(
-          postIds: folder.postIds.where((id) => id != post.id).toList(),
-        );
-      }
-    }
-    notifyListeners();
-    await _persistSet('saved_posts', _saved);
-    await _persistPosts('saved_snapshots', _savedSnapshots.values);
-    if (removed) await _persistFolders();
-    if (!hasCookie || post.id.isEmpty) return true;
-    try {
-      await api.collectPost(post.id, !removed);
-      return true;
-    } catch (_) {
-      if (removed) {
-        _saved.add(post.id);
-        _savedSnapshots[post.id] = post;
-        _folders
-          ..clear()
-          ..addAll(previousFolders);
-      } else {
-        _saved.remove(post.id);
-        _savedSnapshots.remove(post.id);
-      }
+    if (!hasCookie) {
+      _interactionError = '请先登录抖音后再收藏';
       notifyListeners();
-      await _persistSet('saved_posts', _saved);
-      await _persistPosts('saved_snapshots', _savedSnapshots.values);
-      await _persistFolders();
       return false;
     }
+    if (post.id.isEmpty) {
+      _interactionError = '作品标识缺失，无法收藏';
+      notifyListeners();
+      return false;
+    }
+    final target = !isSaved(post);
+    try {
+      await api.collectPost(
+        post.id,
+        target,
+        awemeType: post.isImagePost ? 68 : 0,
+      );
+      _confirmedSaved[post.id] = target;
+      _interactionError = null;
+      notifyListeners();
+      return true;
+    } catch (error) {
+      _interactionError = _interactionMessage(error, '收藏失败，请稍后重试');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> toggleFollow(VideoPost post) => toggleAuthorFollow(
+    post.author.id,
+    uid: post.author.uid,
+    followStatus: post.author.followStatus,
+  );
+
+  Future<bool> toggleAuthorFollow(
+    String authorId, {
+    String uid = '',
+    int followStatus = 0,
+  }) async {
+    if (!hasCookie) {
+      _interactionError = '请先登录抖音后再关注';
+      notifyListeners();
+      return false;
+    }
+    if (authorId.isEmpty) {
+      _interactionError = '作者标识缺失，无法关注';
+      notifyListeners();
+      return false;
+    }
+    final target = (_confirmedFollowStatus[authorId] ?? followStatus) == 0;
+    try {
+      final status = await api.followAuthor(uid, authorId, target);
+      _confirmedFollowStatus[authorId] = status;
+      _interactionError = null;
+      notifyListeners();
+      return true;
+    } catch (error) {
+      _interactionError = _interactionMessage(error, '关注失败，请稍后重试');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  String _interactionMessage(Object error, String fallback) =>
+      error is DouyinApiException ? error.message : fallback;
+
+  void _clearConfirmedInteractions() {
+    _confirmedLiked.clear();
+    _confirmedSaved.clear();
+    _confirmedLikeCounts.clear();
+    _confirmedFollowStatus.clear();
+    _interactionError = null;
   }
 
   Future<void> recordHistory(VideoPost post) async {
@@ -447,123 +476,6 @@ class AppController extends ChangeNotifier {
     _searchHistory.clear();
     notifyListeners();
     await _preferences?.remove('search_history');
-  }
-
-  VideoPost? postById(String id) {
-    if (id.isEmpty) return null;
-    for (final post in _likedSnapshots.values) {
-      if (post.id == id) return post;
-    }
-    for (final post in _savedSnapshots.values) {
-      if (post.id == id) return post;
-    }
-    for (final post in _history) {
-      if (post.id == id) return post;
-    }
-    for (final post in _posts) {
-      if (post.id == id) return post;
-    }
-    return null;
-  }
-
-  Future<CollectionFolder> createFolder(String name) async {
-    // 时间戳在部分平台上精度不足，追加自增序号避免同一毫秒内创建出重复 ID。
-    final folder = CollectionFolder(
-      id: 'folder_${DateTime.now().microsecondsSinceEpoch}_${_folderSeq++}',
-      name: name.trim(),
-    );
-    _folders.add(folder);
-    notifyListeners();
-    await _persistFolders();
-    return folder;
-  }
-
-  Future<void> renameFolder(String folderId, String name) async {
-    final index = _folders.indexWhere((folder) => folder.id == folderId);
-    if (index < 0 || name.trim().isEmpty) return;
-    _folders[index] = _folders[index].copyWith(name: name.trim());
-    notifyListeners();
-    await _persistFolders();
-  }
-
-  Future<void> deleteFolder(String folderId) async {
-    _folders.removeWhere((folder) => folder.id == folderId);
-    notifyListeners();
-    await _persistFolders();
-  }
-
-  Future<void> saveToFolder(String folderId, VideoPost post) async {
-    final index = _folders.indexWhere((folder) => folder.id == folderId);
-    if (index < 0) return;
-    final folder = _folders[index];
-    if (!folder.postIds.contains(post.id)) {
-      _folders[index] = folder.copyWith(postIds: [post.id, ...folder.postIds]);
-    }
-    if (!_saved.contains(post.id)) {
-      _saved.add(post.id);
-      _savedSnapshots[post.id] = post;
-      await _persistSet('saved_posts', _saved);
-      await _persistPosts('saved_snapshots', _savedSnapshots.values);
-    }
-    notifyListeners();
-    await _persistFolders();
-  }
-
-  Future<void> removeFromFolder(String folderId, String postId) async {
-    final index = _folders.indexWhere((folder) => folder.id == folderId);
-    if (index < 0) return;
-    final folder = _folders[index];
-    _folders[index] = folder.copyWith(
-      postIds: folder.postIds.where((id) => id != postId).toList(),
-    );
-    notifyListeners();
-    await _persistFolders();
-  }
-
-  bool isInFolder(String folderId, String postId) {
-    for (final folder in _folders) {
-      if (folder.id == folderId) return folder.postIds.contains(postId);
-    }
-    return false;
-  }
-
-  List<VideoPost> folderPosts(String folderId) {
-    for (final folder in _folders) {
-      if (folder.id != folderId) continue;
-      return folder.postIds
-          .map(postById)
-          .whereType<VideoPost>()
-          .toList(growable: false);
-    }
-    return const [];
-  }
-
-  Future<bool> toggleFollow(VideoPost post) =>
-      toggleAuthorFollow(post.author.id);
-
-  bool isFollowingAuthor(String authorId) =>
-      authorId.isNotEmpty && _following.contains(authorId);
-
-  Future<bool> toggleAuthorFollow(String authorId) async {
-    if (authorId.isEmpty) return false;
-    final following = _toggle(_following, authorId);
-    await _persistSet('following_authors', _following);
-    notifyListeners();
-    if (!hasCookie) return true;
-    try {
-      await api.followAuthor('', authorId, following);
-      return true;
-    } catch (_) {
-      // 服务端未确认时回滚本地状态，避免刷新后关注按钮与实际不一致。
-      if (following) {
-        _following.remove(authorId);
-      } else {
-        _following.add(authorId);
-      }
-      await _persistSet('following_authors', _following);
-      notifyListeners();
-      return false;
-    }
   }
 
   // ---------- 播放进度记忆 ----------
@@ -660,6 +572,7 @@ class AppController extends ChangeNotifier {
         await _preferences?.setString('douyin_proxy', api.baseUrl);
       }
       _connectionLabel = _readyLabel;
+      _clearConfirmedInteractions();
       unawaited(loadFeed(force: true));
       return label;
     } finally {
@@ -669,6 +582,7 @@ class AppController extends ChangeNotifier {
 
   Future<String> loginWithCookie(String cookie) async {
     final previous = _userCookie;
+    final previousTicket = api.exportTicketGuardState();
     _setBusy(true);
     try {
       final normalized = extractCookie(cookie);
@@ -682,7 +596,14 @@ class AppController extends ChangeNotifier {
       final label = await api.checkLogin();
       _userCookie = normalized;
       await _preferences?.setString('douyin_cookie', _userCookie);
+      final ticketState = api.exportTicketGuardState();
+      if (ticketState.isNotEmpty) {
+        await _preferences?.setString('douyin_ticket_guard', ticketState);
+      } else {
+        await _preferences?.remove('douyin_ticket_guard');
+      }
       _connectionLabel = _readyLabel;
+      _clearConfirmedInteractions();
       _resetFollowingFeed();
       unawaited(loadFeed(force: true));
       return label;
@@ -692,6 +613,10 @@ class AppController extends ChangeNotifier {
         api.clearUserCookie();
       } else {
         api.setUserCookie(previous);
+      }
+      api.resetTicketGuard();
+      if (previousTicket.isNotEmpty) {
+        api.restoreTicketGuardState(previousTicket);
       }
       rethrow;
     } finally {
@@ -703,7 +628,9 @@ class AppController extends ChangeNotifier {
     api.clearUserCookie();
     _userCookie = '';
     await _preferences?.remove('douyin_cookie');
+    await _preferences?.remove('douyin_ticket_guard');
     _connectionLabel = api.isDefaultBase ? '抖音 Web 接口 · 免登录' : '自定义代理 · 待连接';
+    _clearConfirmedInteractions();
     _resetFollowingFeed();
     _conversations.clear();
     _foldedConversations.clear();
@@ -791,7 +718,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// 关注视频流使用登录 Cookie 请求抖音接口；未登录时由首页回退到本机关注作者。
+  /// 关注视频流只使用登录 Cookie 请求抖音接口，不提供本地关注回退。
   Future<void> loadFollowingFeed({bool force = false}) async {
     if (_loadingFollowing) return;
     if (!hasCookie) {
@@ -882,24 +809,6 @@ class AppController extends ChangeNotifier {
     } finally {
       _setBusy(false);
     }
-  }
-
-  Future<void> clearInteractions() async {
-    _liked.clear();
-    _saved.clear();
-    _following.clear();
-    _likedSnapshots.clear();
-    _savedSnapshots.clear();
-    for (var index = 0; index < _folders.length; index++) {
-      _folders[index] = _folders[index].copyWith(postIds: const []);
-    }
-    await _preferences?.remove('liked_posts');
-    await _preferences?.remove('saved_posts');
-    await _preferences?.remove('following_authors');
-    await _preferences?.remove('liked_snapshots');
-    await _preferences?.remove('saved_snapshots');
-    await _persistFolders();
-    notifyListeners();
   }
 
   Future<CommentPage> comments(VideoPost post, {String? cursor}) {
@@ -1139,13 +1048,6 @@ class AppController extends ChangeNotifier {
     await _preferences?.setString(key, encoded);
   }
 
-  Future<void> _persistFolders() async {
-    final encoded = jsonEncode(
-      _folders.map((folder) => folder.toJson()).toList(),
-    );
-    await _preferences?.setString('collection_folders', encoded);
-  }
-
   Future<void> _persistProgress() async {
     await _preferences?.setString('playback_progress', jsonEncode(_progress));
   }
@@ -1211,46 +1113,6 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       return const [];
     }
-  }
-
-  List<CollectionFolder> _readFolders(
-    SharedPreferences preferences,
-    String key,
-  ) {
-    final raw = preferences.getString(key);
-    if (raw == null || raw.isEmpty) return const [];
-    try {
-      final list = jsonDecode(raw);
-      if (list is! List) return const [];
-      return list
-          .whereType<Map<String, dynamic>>()
-          .map(CollectionFolder.fromJson)
-          .where((folder) => folder.id.isNotEmpty)
-          .toList(growable: false);
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  List<VideoPost> _collected(
-    Set<String> ids,
-    Map<String, VideoPost> snapshots,
-  ) {
-    final result = <VideoPost>[];
-    for (final entry in snapshots.entries.toList().reversed) {
-      if (ids.contains(entry.key)) result.add(entry.value);
-    }
-    final known = result.map((post) => post.id).toSet();
-    for (final post in _posts) {
-      if (ids.contains(post.id) && known.add(post.id)) result.add(post);
-    }
-    return List.unmodifiable(result);
-  }
-
-  bool _toggle(Set<String> target, String id) {
-    if (target.add(id)) return true;
-    target.remove(id);
-    return false;
   }
 
   void _setBusy(bool value) {

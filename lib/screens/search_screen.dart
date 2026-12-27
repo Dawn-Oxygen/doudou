@@ -209,10 +209,8 @@ class _SearchScreenState extends State<SearchScreen> {
         _submitted &&
         (_channel == SearchChannel.comprehensive ||
             _channel == SearchChannel.video);
-    // 综合与视频搜索支持游客使用；用户和直播搜索仍需要登录 Cookie。
-    final needsLogin =
-        !controller.hasCookie &&
-        (_channel == SearchChannel.user || _channel == SearchChannel.live);
+    // 抖音 Web 搜索对匿名请求会返回 2483（请先登录），所有频道都先要求登录。
+    final needsLogin = !controller.hasCookie;
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 76,
@@ -650,7 +648,8 @@ class _UserSearchResultsState extends State<_UserSearchResults> {
   bool _loadingMore = false;
   bool _hasMore = true;
   String? _error;
-  int _offset = 0;
+  String _cursor = '0';
+  String _searchId = '';
 
   @override
   void initState() {
@@ -676,16 +675,17 @@ class _UserSearchResultsState extends State<_UserSearchResults> {
       _error = null;
     });
     try {
-      final users = await AppScope.of(context).api
-          .searchUsers(widget.keyword, cursor: '0');
+      final page = await AppScope.of(context).api
+          .searchUsersPage(widget.keyword, cursor: '0');
       if (!mounted) return;
       setState(() {
         _users
           ..clear()
-          ..addAll(users);
+          ..addAll(page.items);
         _loading = false;
-        _offset = users.length;
-        _hasMore = users.length >= 20;
+        _cursor = page.cursor ?? '';
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && _cursor.isNotEmpty;
       });
     } on DouyinApiException catch (error) {
       if (!mounted) return;
@@ -703,17 +703,23 @@ class _UserSearchResultsState extends State<_UserSearchResults> {
   }
 
   Future<void> _loadMore() async {
-    if (_loading || _loadingMore || !_hasMore) return;
+    if (_loading || _loadingMore || !_hasMore || _cursor.isEmpty) return;
     setState(() => _loadingMore = true);
     try {
-      final users = await AppScope.of(context).api
-          .searchUsers(widget.keyword, cursor: '$_offset');
+      final page = await AppScope.of(context).api.searchUsersPage(
+        widget.keyword,
+        cursor: _cursor,
+        searchId: _searchId,
+      );
       if (!mounted) return;
       final known = _users.map((user) => user.id).toSet();
+      final next = page.cursor ?? '';
+      final advanced = next.isNotEmpty && next != _cursor;
       setState(() {
-        _users.addAll(users.where((user) => known.add(user.id)));
-        _offset += users.length;
-        _hasMore = users.length >= 20;
+        _users.addAll(page.items.where((user) => known.add(user.id)));
+        if (advanced) _cursor = next;
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && advanced;
         _loadingMore = false;
       });
     } catch (_) {
@@ -834,14 +840,31 @@ class _LiveSearchResults extends StatefulWidget {
 }
 
 class _LiveSearchResultsState extends State<_LiveSearchResults> {
+  final _scroll = ScrollController();
   List<LiveRoom> _rooms = const [];
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
   String? _error;
+  String _cursor = '0';
+  String _searchId = '';
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.extentAfter < 500) _loadMore();
   }
 
   Future<void> _load() async {
@@ -850,11 +873,15 @@ class _LiveSearchResultsState extends State<_LiveSearchResults> {
       _error = null;
     });
     try {
-      final rooms = await AppScope.of(context).api.searchLive(widget.keyword);
+      final page = await AppScope.of(context).api
+          .searchLivePage(widget.keyword);
       if (!mounted) return;
       setState(() {
-        _rooms = rooms;
+        _rooms = List.of(page.items);
         _loading = false;
+        _cursor = page.cursor ?? '';
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && _cursor.isNotEmpty;
       });
     } on DouyinApiException catch (error) {
       if (!mounted) return;
@@ -868,6 +895,28 @@ class _LiveSearchResultsState extends State<_LiveSearchResults> {
         _error = '直播搜索失败，请稍后重试';
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore || _cursor.isEmpty) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await AppScope.of(context).api
+          .searchLivePage(widget.keyword, cursor: _cursor, searchId: _searchId);
+      if (!mounted) return;
+      final known = _rooms.map((room) => room.id).toSet();
+      final next = page.cursor ?? '';
+      final advanced = next.isNotEmpty && next != _cursor;
+      setState(() {
+        _rooms = [..._rooms, ...page.items.where((room) => known.add(room.id))];
+        if (advanced) _cursor = next;
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && advanced;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -895,79 +944,100 @@ class _LiveSearchResultsState extends State<_LiveSearchResults> {
             : constraints.maxWidth >= 560
             ? 2
             : 1;
-        return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
-            mainAxisExtent: 108,
-          ),
-          itemCount: _rooms.length,
-          itemBuilder: (context, index) {
-            final room = _rooms[index];
-            return SurfaceCard(
-              onTap: () => showLiveRoomScreen(context, room),
-              padding: EdgeInsets.zero,
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 150,
-                    height: double.infinity,
-                    child: Stack(
-                      fit: StackFit.expand,
+        return CustomScrollView(
+          controller: _scroll,
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, _loadingMore ? 8 : 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: 108,
+                ),
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final room = _rooms[index];
+                  return SurfaceCard(
+                    onTap: () => showLiveRoomScreen(context, room),
+                    padding: EdgeInsets.zero,
+                    child: Row(
                       children: [
-                        PostCover(url: room.cover),
-                        Positioned(
-                          left: 8,
-                          top: 8,
-                          child: CoverBadge(
-                            icon: Icons.sensors_rounded,
-                            label: '直播中',
-                            color: AppTheme.like,
+                        SizedBox(
+                          width: 150,
+                          height: double.infinity,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              PostCover(url: room.cover),
+                              Positioned(
+                                left: 8,
+                                top: 8,
+                                child: CoverBadge(
+                                  icon: Icons.sensors_rounded,
+                                  label: '直播中',
+                                  color: AppTheme.like,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  room.title.isEmpty ? '直播间' : room.title,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  room.nickname.isEmpty
+                                      ? '抖音主播'
+                                      : room.nickname,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                ),
+                                const SizedBox(height: 6),
+                                IconPill(
+                                  icon: Icons.person_rounded,
+                                  label: '${formatCount(room.viewers)} 观看',
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            room.title.isEmpty ? '直播间' : room.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            room.nickname.isEmpty ? '抖音主播' : room.nickname,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurfaceVariant,
-                                ),
-                          ),
-                          const SizedBox(height: 6),
-                          IconPill(
-                            icon: Icons.person_rounded,
-                            label: '${formatCount(room.viewers)} 观看',
-                          ),
-                        ],
-                      ),
+                  );
+                }, childCount: _rooms.length),
+              ),
+            ),
+            if (_loadingMore)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: 24),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2),
                     ),
                   ),
-                ],
+                ),
               ),
-            );
-          },
+          ],
         );
       },
     );

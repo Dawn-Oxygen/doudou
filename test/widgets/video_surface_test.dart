@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:doudou/app_routes.dart';
 import 'package:doudou/models/app_preferences.dart';
 import 'package:doudou/models/video_post.dart';
+import 'package:doudou/screens/search_screen.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/services/video_preloader.dart';
 import 'package:doudou/state/app_controller.dart';
+import 'package:doudou/widgets/post_feed_page.dart';
 import 'package:doudou/widgets/video_surface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -146,8 +149,8 @@ Future<void> _openOptions(WidgetTester tester) async {
     Offset(rect.left + rect.width * .75, rect.center.dy),
   );
   await tester.pumpAndSettle();
-  // 第一个是声音开关，第二个是弹幕开关。
-  expect(find.byType(SwitchListTile), findsNWidgets(2));
+  // 依次是声音、弹幕、听视频三个开关。
+  expect(find.byType(SwitchListTile), findsNWidgets(3));
   expect(
     find.byType(ChoiceChip),
     findsNWidgets(AppPreferences.playbackSpeeds.length),
@@ -543,7 +546,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          await app.saveProfile(name: '新名字', bio: '新简介');
+          await app.setThemeMode(ThemeMode.light);
           await tester.pumpAndSettle();
           await app.clearHistory();
           await tester.pumpAndSettle();
@@ -921,32 +924,29 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    _surfaceTest(
-      '浏览器拦截有声自动播放时静音起播，再次点击恢复声音',
-      (tester) async {
-        platform.failPlays = 1;
-        await pumpSurface(tester);
-        final player = _player(tester);
-        expect(player.value.isPlaying, isTrue);
-        expect(player.value.volume, 0);
-        expect(find.text('浏览器限制了有声自动播放，点击视频即可恢复声音'), findsOneWidget);
+    _surfaceTest('浏览器拦截有声自动播放时静音起播，再次点击恢复声音', (tester) async {
+      platform.failPlays = 1;
+      await pumpSurface(tester);
+      final player = _player(tester);
+      expect(player.value.isPlaying, isTrue);
+      expect(player.value.volume, 0);
+      expect(find.text('浏览器限制了有声自动播放，点击视频即可恢复声音'), findsOneWidget);
 
-        await _tapSurface(tester);
-        expect(player.value.isPlaying, isFalse);
-        expect(player.value.volume, 0);
+      await _tapSurface(tester);
+      expect(player.value.isPlaying, isFalse);
+      expect(player.value.volume, 0);
 
-        await _tapSurface(tester);
-        expect(player.value.isPlaying, isTrue);
-        expect(player.value.volume, 1);
-        expect(
-          platform.calls
-              .where((call) => call.$1 == 'volume')
-              .map((call) => call.$3),
-          containsAllInOrder([0.0, 1.0]),
-        );
-        expect(tester.takeException(), isNull);
-      },
-    );
+      await _tapSurface(tester);
+      expect(player.value.isPlaying, isTrue);
+      expect(player.value.volume, 1);
+      expect(
+        platform.calls
+            .where((call) => call.$1 == 'volume')
+            .map((call) => call.$3),
+        containsAllInOrder([0.0, 1.0]),
+      );
+      expect(tester.takeException(), isNull);
+    });
 
     _surfaceTest('手动静音后切换播放源，新控制器继承静音', (tester) async {
       await pumpSurface(tester);
@@ -1003,6 +1003,125 @@ void main() {
       expect(player.value.isInitialized, isTrue);
       expect(player.value.isPlaying, isTrue);
       expect(platform.sources[player.playerId]!.uri, preloaded.videoUrl);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('视频进度条贴紧视频底边并铺满全宽', (tester) async {
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: const MaterialApp(
+            home: Scaffold(body: PostFeedPage(post: _post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bar = find.byKey(const ValueKey('video_progress_bar'));
+      expect(bar, findsOneWidget);
+      final barRect = tester.getRect(bar);
+      final pageRect = tester.getRect(find.byType(PostFeedPage));
+      expect(barRect.bottom, moreOrLessEquals(pageRect.bottom));
+      expect(barRect.left, moreOrLessEquals(pageRect.left));
+      expect(barRect.right, moreOrLessEquals(pageRect.right));
+      expect(barRect.height, 24);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('听视频模式隐藏画面并支持音频控件播放暂停与退出', (tester) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      expect(player.value.isPlaying, isTrue);
+
+      await _openOptions(tester);
+      await tester.tap(find.byKey(const ValueKey('player_listen_switch')));
+      await tester.pumpAndSettle();
+      expect(app.preferences.listenMode, isTrue);
+      await _closeOptions(tester);
+
+      expect(find.byKey(const ValueKey('listen_mode_view')), findsOneWidget);
+      expect(find.text('正在听视频'), findsOneWidget);
+      expect(player.value.isPlaying, isTrue);
+
+      await tester.tap(find.byKey(const ValueKey('listen_play_button')));
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isFalse);
+
+      await tester.tap(find.byKey(const ValueKey('listen_play_button')));
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isTrue);
+
+      await tester.tap(find.byKey(const ValueKey('listen_exit_button')));
+      await tester.pumpAndSettle();
+      expect(app.preferences.listenMode, isFalse);
+      expect(find.byKey(const ValueKey('listen_mode_view')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('听视频模式隐藏简介与操作栏，退出后恢复', (tester) async {
+      await app.updatePreferences(const AppPreferences(listenMode: true));
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: const MaterialApp(
+            home: Scaffold(body: PostFeedPage(post: _post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('listen_mode_view')), findsOneWidget);
+      expect(find.text('更多'), findsNothing);
+      expect(find.text('@作者'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('listen_exit_button')));
+      await tester.pumpAndSettle();
+      expect(app.preferences.listenMode, isFalse);
+      expect(find.byKey(const ValueKey('listen_mode_view')), findsNothing);
+      expect(find.text('更多'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('作者主页或搜索页覆盖时暂停播放，返回后继续', (tester) async {
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: MaterialApp(
+            navigatorObservers: [appRouteObserver],
+            home: const Scaffold(body: PostFeedPage(post: _post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final player = _player(tester);
+      expect(player.value.isPlaying, isTrue);
+
+      final navigator = tester.state<NavigatorState>(
+        find.byType(Navigator).first,
+      );
+      // 作者主页（普通页面路由）覆盖视频页时暂停。
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('作者主页')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isFalse);
+      expect(platform.calls.where((call) => call.$1 == 'pause'), isNotEmpty);
+
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isTrue);
+
+      // 搜索页同样暂停，返回后恢复。
+      unawaited(showSearchScreen(tester.element(find.byType(PostFeedPage))));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(player.value.isPlaying, isFalse);
+
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isTrue);
       expect(tester.takeException(), isNull);
     });
   });

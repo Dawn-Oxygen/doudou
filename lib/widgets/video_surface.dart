@@ -22,6 +22,7 @@ class VideoSurface extends StatefulWidget {
     required this.active,
     this.onCompleted,
     this.preloader,
+    this.onControllerChanged,
   });
 
   final VideoPost post;
@@ -33,6 +34,9 @@ class VideoSurface extends StatefulWidget {
   /// 上层列表的预加载器，切换到本条时可接管已预热的控制器。
   final VideoPreloader? preloader;
 
+  /// 播放控制器创建/释放时通知上层，便于在视频下方单独布局进度条。
+  final ValueChanged<VideoPlayerController?>? onControllerChanged;
+
   @override
   State<VideoSurface> createState() => _VideoSurfaceState();
 }
@@ -43,8 +47,6 @@ class _VideoSurfaceState extends State<VideoSurface> {
   PageController? _galleryController;
   int _galleryIndex = 0;
   bool _started = false;
-  double? _dragValue;
-  bool _resumeAfterSeek = false;
   List<String> _sources = const [];
   int _sourceIndex = 0;
   bool _refreshedSources = false;
@@ -169,6 +171,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
           httpHeaders: videoRequestHeaders,
         );
     _controller = controller;
+    widget.onControllerChanged?.call(controller);
     _completionNotified = false;
     _autoplayMuted = false;
     controller.addListener(_onControllerUpdate);
@@ -194,6 +197,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
     } catch (error) {
       if (!mounted || _controller != controller) return;
       _controller = null;
+      widget.onControllerChanged?.call(null);
       await controller.dispose();
       if (_sourceIndex + 1 < _sources.length) {
         setState(() {
@@ -329,6 +333,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
     if (index < 0 || index >= _sources.length || index == _sourceIndex) return;
     final previous = _controller;
     _controller = null;
+    widget.onControllerChanged?.call(null);
     setState(() {
       _sourceIndex = index;
       _error = null;
@@ -534,6 +539,23 @@ class _VideoSurfaceState extends State<VideoSurface> {
                           },
                   ),
                   const Divider(height: 1),
+                  SwitchListTile(
+                    key: const ValueKey('player_listen_switch'),
+                    secondary: const Icon(Icons.headphones_rounded),
+                    title: const Text('听视频'),
+                    subtitle: Text(
+                      AppScope.of(sheetContext).preferences.listenMode
+                          ? '已开启 · 关闭画面仅播放声音，切换页面也能继续听'
+                          : '关闭画面仅播放声音，切换页面也能继续听',
+                    ),
+                    value: AppScope.of(sheetContext).preferences.listenMode,
+                    onChanged: (on) async {
+                      await _setListenMode(on);
+                      if (sheetContext.mounted) setSheetState(() {});
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                  const Divider(height: 1),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
                     child: Column(
@@ -603,28 +625,9 @@ class _VideoSurfaceState extends State<VideoSurface> {
     );
   }
 
-  void _seekStart(double value) {
-    final controller = _controller;
-    if (controller == null) return;
-    _resumeAfterSeek = controller.value.isPlaying;
-    if (_resumeAfterSeek) controller.pause();
-    setState(() => _dragValue = value);
-  }
-
-  void _seekUpdate(double value) {
-    setState(() => _dragValue = value);
-    _controller?.seekTo(Duration(milliseconds: value.round()));
-  }
-
-  void _seekEnd(double value) {
-    final controller = _controller;
-    setState(() => _dragValue = null);
-    controller?.seekTo(Duration(milliseconds: value.round()));
-    if (_resumeAfterSeek && controller != null) {
-      unawaited(_restoreSound(controller));
-      controller.play();
-    }
-    _resumeAfterSeek = false;
+  Future<void> _setListenMode(bool on) async {
+    final app = AppScope.of(context);
+    await app.updatePreferences(app.preferences.copyWith(listenMode: on));
   }
 
   @override
@@ -649,6 +652,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
       );
     }
     final controller = _controller;
+    final listening = _preferences?.listenMode ?? false;
     return GestureDetector(
       key: const ValueKey('player_surface'),
       onTap: _togglePlay,
@@ -714,13 +718,6 @@ class _VideoSurfaceState extends State<VideoSurface> {
                             ),
                           ),
                         ),
-                      ),
-                    if (value.isInitialized)
-                      Positioned(
-                        left: 8,
-                        right: 8,
-                        bottom: 0,
-                        child: _buildProgress(context, value),
                       ),
                     if (value.isInitialized && _danmakuEnabled)
                       Positioned.fill(
@@ -801,6 +798,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
                               _error = null;
                               _controller?.dispose();
                               _controller = null;
+                              widget.onControllerChanged?.call(null);
                               _refreshedSources = false;
                             });
                             _initialize();
@@ -820,47 +818,371 @@ class _VideoSurfaceState extends State<VideoSurface> {
                 ),
               ),
             ),
+          if (listening && _error == null)
+            Positioned.fill(
+              child: _ListenModeView(
+                post: widget.post,
+                controller: controller,
+                onTogglePlay: _togglePlay,
+                onExit: () => unawaited(_setListenMode(false)),
+              ),
+            ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildProgress(BuildContext context, VideoPlayerValue value) {
-    final max = value.duration.inMilliseconds.toDouble();
-    final buffered = [
-      if (max > 0)
-        (value.buffered.isEmpty
-                ? value.position.inMilliseconds.toDouble()
-                : value.buffered.last.end.inMilliseconds.toDouble())
-            .clamp(0.0, max),
-    ];
-    final current = (_dragValue ?? value.position.inMilliseconds.toDouble())
-        .clamp(0.0, max <= 0 ? 1.0 : max)
-        .toDouble();
-    return SizedBox(
-      height: 26,
-      child: SliderTheme(
-        data: SliderTheme.of(context).copyWith(
-          trackHeight: 2.5,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4.5),
-          overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-          activeTrackColor: AppTheme.like,
-          inactiveTrackColor: AppTheme.onOverlay.withValues(alpha: .24),
-          secondaryActiveTrackColor: AppTheme.onOverlay.withValues(alpha: .38),
-          thumbColor: AppTheme.onOverlay,
-          overlayColor: AppTheme.onOverlay.withValues(alpha: .24),
-          trackShape: const RectangularSliderTrackShape(),
-        ),
-        child: Slider(
-          value: max <= 0 ? 0 : current,
-          max: max <= 0 ? 1 : max,
-          secondaryTrackValue: buffered.isEmpty ? null : buffered.first,
-          onChangeStart: max <= 0 ? null : _seekStart,
-          onChanged: max <= 0 ? null : _seekUpdate,
-          onChangeEnd: max <= 0 ? null : _seekEnd,
-        ),
+/// 听视频模式：隐藏视频画面，用封面与音频控制替代（参考抖音「听视频」）。
+class _ListenModeView extends StatelessWidget {
+  const _ListenModeView({
+    required this.post,
+    required this.controller,
+    required this.onTogglePlay,
+    required this.onExit,
+  });
+
+  final VideoPost post;
+  final VideoPlayerController? controller;
+  final VoidCallback onTogglePlay;
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final title = post.description.trim().isEmpty
+        ? '抖音视频'
+        : post.description.trim();
+    return DecoratedBox(
+      key: const ValueKey('listen_mode_view'),
+      decoration: const BoxDecoration(color: AppTheme.mediaSurface),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Opacity(opacity: .42, child: PostCover(url: post.coverUrl)),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0xCC0B0F0E),
+                  Color(0xF20B0F0E),
+                  Color(0xFF0B0F0E),
+                ],
+              ),
+            ),
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final coverSize = (constraints.maxHeight * .28).clamp(
+                128.0,
+                220.0,
+              );
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 64, 24, 48),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: SizedBox(
+                      width: (constraints.maxWidth - 48).clamp(0.0, 380.0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.overlaySurface,
+                              borderRadius: BorderRadius.circular(
+                                AppTheme.radiusPill,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.headphones_rounded,
+                                  size: 16,
+                                  color: AppTheme.onOverlay,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '正在听视频',
+                                  style: theme.textTheme.labelMedium?.copyWith(
+                                    color: AppTheme.onOverlay,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                          Container(
+                            width: coverSize,
+                            height: coverSize,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: AppTheme.onOverlay.withValues(alpha: .12),
+                              border: Border.all(
+                                color: AppTheme.onOverlay.withValues(
+                                  alpha: .22,
+                                ),
+                                width: 3,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: AppTheme.overlayScrimStrong,
+                                  blurRadius: 28,
+                                  offset: Offset(0, 12),
+                                ),
+                              ],
+                            ),
+                            child: ClipOval(
+                              child: PostCover(url: post.coverUrl),
+                            ),
+                          ),
+                          const SizedBox(height: 22),
+                          Text(
+                            title,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              color: AppTheme.onOverlay,
+                              fontWeight: FontWeight.w600,
+                              height: 1.35,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  post.author.nickname.isEmpty
+                                      ? '抖音创作者'
+                                      : '@${post.author.nickname}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                    color: AppTheme.onOverlayVariant,
+                                  ),
+                                ),
+                              ),
+                              if (post.author.verified) ...[
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.verified,
+                                  size: 15,
+                                  color: AppTheme.accent,
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+                          Builder(
+                            builder: (_) {
+                              Widget controls(VideoPlayerValue value) {
+                                final playing =
+                                    value.isInitialized && value.isPlaying;
+                                return Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton.filled(
+                                      key: const ValueKey('listen_play_button'),
+                                      onPressed: value.isInitialized
+                                          ? onTogglePlay
+                                          : null,
+                                      tooltip: playing ? '暂停' : '播放',
+                                      style: IconButton.styleFrom(
+                                        backgroundColor: AppTheme.onOverlay,
+                                        foregroundColor: AppTheme.mediaSurface,
+                                        disabledBackgroundColor: AppTheme
+                                            .onOverlay
+                                            .withValues(alpha: .24),
+                                        minimumSize: const Size(64, 64),
+                                      ),
+                                      iconSize: 36,
+                                      icon: Icon(
+                                        playing
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      value.isInitialized
+                                          ? '${formatDuration(value.position)} / ${formatDuration(value.duration)}'
+                                          : '正在加载音频…',
+                                      style: theme.textTheme.labelMedium
+                                          ?.copyWith(
+                                            color: AppTheme.onOverlayVariant,
+                                          ),
+                                    ),
+                                  ],
+                                );
+                              }
+
+                              final player = controller;
+                              if (player == null) {
+                                return controls(
+                                  const VideoPlayerValue.uninitialized(),
+                                );
+                              }
+                              return ValueListenableBuilder<VideoPlayerValue>(
+                                valueListenable: player,
+                                builder: (context, value, _) => controls(value),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            key: const ValueKey('listen_exit_button'),
+                            onPressed: onExit,
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppTheme.onOverlayVariant,
+                            ),
+                            icon: const Icon(
+                              Icons.fullscreen_rounded,
+                              size: 18,
+                            ),
+                            label: const Text('看视频'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
       ),
     );
+  }
+}
+
+/// 视频播放进度条：贴紧视频底边的 Material 3 细进度条。
+///
+/// 参考抖音底部进度线：横跨画面全宽、紧贴视频底边，保留可拖拽的小圆点。
+class VideoProgressBar extends StatefulWidget {
+  const VideoProgressBar({super.key, required this.controller});
+
+  final VideoPlayerController? controller;
+
+  @override
+  State<VideoProgressBar> createState() => _VideoProgressBarState();
+}
+
+class _VideoProgressBarState extends State<VideoProgressBar> {
+  double? _dragValue;
+  bool _resumeAfterSeek = false;
+
+  void _seekStart(double value) {
+    final controller = widget.controller;
+    if (controller == null) return;
+    _resumeAfterSeek = controller.value.isPlaying;
+    if (_resumeAfterSeek) controller.pause();
+    setState(() => _dragValue = value);
+  }
+
+  void _seekUpdate(double value) {
+    setState(() => _dragValue = value);
+    unawaited(widget.controller?.seekTo(Duration(milliseconds: value.round())));
+  }
+
+  void _seekEnd(double value) {
+    final controller = widget.controller;
+    setState(() => _dragValue = null);
+    if (controller == null) {
+      _resumeAfterSeek = false;
+      return;
+    }
+    unawaited(controller.seekTo(Duration(milliseconds: value.round())));
+    if (_resumeAfterSeek) controller.play();
+    _resumeAfterSeek = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    if (controller == null) return const SizedBox.shrink();
+    return ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        if (!value.isInitialized) return const SizedBox.shrink();
+        final max = value.duration.inMilliseconds.toDouble();
+        final buffered = [
+          if (max > 0)
+            (value.buffered.isEmpty
+                    ? value.position.inMilliseconds.toDouble()
+                    : value.buffered.last.end.inMilliseconds.toDouble())
+                .clamp(0.0, max),
+        ];
+        final current = (_dragValue ?? value.position.inMilliseconds.toDouble())
+            .clamp(0.0, max <= 0 ? 1.0 : max)
+            .toDouble();
+        // 视频浮层使用深色方案的强调色，轨道、滑块与状态层遵循 Material 3 比例。
+        final scheme = AppTheme.colorScheme(
+          AppScope.of(context).themeSeedColor,
+          Brightness.dark,
+        );
+        return SizedBox(
+          key: const ValueKey('video_progress_bar'),
+          height: 24,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+              trackHeight: 3,
+              trackShape: const _EdgeAlignedTrackShape(bottomInset: 3),
+              thumbShape: const RoundSliderThumbShape(
+                enabledThumbRadius: 4.5,
+                elevation: 0,
+                pressedElevation: 0,
+              ),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+              activeTrackColor: scheme.primary,
+              inactiveTrackColor: AppTheme.onOverlay.withValues(alpha: .24),
+              secondaryActiveTrackColor: AppTheme.onOverlay.withValues(
+                alpha: .44,
+              ),
+              thumbColor: scheme.primary,
+              overlayColor: scheme.primary.withValues(alpha: .16),
+            ),
+            child: Slider(
+              value: max <= 0 ? 0 : current,
+              max: max <= 0 ? 1 : max,
+              secondaryTrackValue: buffered.isEmpty ? null : buffered.first,
+              onChangeStart: max <= 0 ? null : _seekStart,
+              onChanged: max <= 0 ? null : _seekUpdate,
+              onChangeEnd: max <= 0 ? null : _seekEnd,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 把轨道贴到滑块底边，让进度条紧贴视频画面下沿。
+class _EdgeAlignedTrackShape extends RoundedRectSliderTrackShape {
+  const _EdgeAlignedTrackShape({this.bottomInset = 3});
+
+  final double bottomInset;
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final trackHeight = sliderTheme.trackHeight ?? 4;
+    final top = offset.dy + parentBox.size.height - trackHeight - bottomInset;
+    return Rect.fromLTWH(offset.dx, top, parentBox.size.width, trackHeight);
   }
 }
 

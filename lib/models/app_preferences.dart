@@ -92,6 +92,7 @@ class AppPreferences {
     this.immersiveMode = false,
     this.autoPlayNext = false,
     this.dynamicColor = false,
+    this.listenMode = false,
   });
 
   static const textScales = [0.9, 1.0, 1.15, 1.3];
@@ -121,6 +122,9 @@ class AppPreferences {
   /// 动态取色：根据当前播放视频的封面生成主题色。
   final bool dynamicColor;
 
+  /// 听视频模式：隐藏视频画面、仅播放声音，切换页面时也继续收听。
+  final bool listenMode;
+
   AppPreferences copyWith({
     AppColor? color,
     double? textScale,
@@ -137,6 +141,7 @@ class AppPreferences {
     bool? immersiveMode,
     bool? autoPlayNext,
     bool? dynamicColor,
+    bool? listenMode,
   }) => AppPreferences(
     color: color ?? this.color,
     textScale: textScale ?? this.textScale,
@@ -153,6 +158,7 @@ class AppPreferences {
     immersiveMode: immersiveMode ?? this.immersiveMode,
     autoPlayNext: autoPlayNext ?? this.autoPlayNext,
     dynamicColor: dynamicColor ?? this.dynamicColor,
+    listenMode: listenMode ?? this.listenMode,
   );
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -203,6 +209,9 @@ class AppPreferences {
       dynamicColor: json['dynamic_color'] is bool
           ? json['dynamic_color'] as bool
           : false,
+      listenMode: json['listen_mode'] is bool
+          ? json['listen_mode'] as bool
+          : false,
     );
   }
 
@@ -222,5 +231,6 @@ class AppPreferences {
     'immersive_mode': immersiveMode,
     'auto_play_next': autoPlayNext,
     'dynamic_color': dynamicColor,
+    'listen_mode': listenMode,
   };
 }
