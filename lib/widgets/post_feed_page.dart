@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../app_routes.dart';
+import '../models/im_models.dart';
 import '../models/remote_collection.dart';
 import '../models/video_post.dart';
 import '../screens/author_screen.dart';
@@ -455,7 +456,7 @@ class _PostActions extends StatelessWidget {
         ),
         _ActionButton(
           icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-          label: saved ? '已收藏' : formatCount(post.collectCount),
+          label: saved ? '已收藏' : formatCount(controller.collectCountOf(post)),
           color: saved ? AppTheme.collect : AppTheme.onOverlay,
           onTap: () => _toggleSave(context),
         ),
@@ -516,6 +517,16 @@ class _PostActions extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              key: const ValueKey('post_share_friend'),
+              leading: const Icon(Icons.forward_to_inbox_rounded),
+              title: const Text('转发给好友'),
+              subtitle: const Text('以作品卡片发送到抖音私信'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(_shareToFriend(context));
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.ios_share_rounded),
               title: const Text('分享到其他应用'),
               subtitle: const Text('调用系统分享面板'),
@@ -548,6 +559,21 @@ class _PostActions extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _shareToFriend(BuildContext context) async {
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final conversation = await showModalBottomSheet<ImConversation>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _ShareFriendPicker(controller: controller, post: post),
+    );
+    if (conversation == null || !context.mounted) return;
+    showAppSnackBar(context, '已转发给 ${conversation.displayName}');
   }
 
   Future<void> _systemShare(BuildContext context) async {
@@ -1269,6 +1295,209 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
           child: const Text('创建'),
         ),
       ],
+    );
+  }
+}
+
+/// 转发好友选择弹层：列出已有私信会话，点击后以作品卡片发送。
+class _ShareFriendPicker extends StatefulWidget {
+  const _ShareFriendPicker({required this.controller, required this.post});
+
+  final AppController controller;
+  final VideoPost post;
+
+  @override
+  State<_ShareFriendPicker> createState() => _ShareFriendPickerState();
+}
+
+class _ShareFriendPickerState extends State<_ShareFriendPicker> {
+  final _searchController = TextEditingController();
+  String _query = '';
+  String? _sendingId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final controller = widget.controller;
+      if (controller.conversations.isEmpty &&
+          controller.foldedConversations.isEmpty &&
+          !controller.loadingConversations) {
+        unawaited(controller.loadConversations());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<ImConversation> _conversations(AppController controller) {
+    final seen = <String>{};
+    final items = <ImConversation>[];
+    for (final conversation in [
+      ...controller.conversations,
+      ...controller.foldedConversations,
+    ]) {
+      if (conversation.id.isEmpty || !seen.add(conversation.id)) continue;
+      items.add(conversation);
+    }
+    final query = _query.trim().toLowerCase();
+    if (query.isEmpty) return items;
+    return items
+        .where((item) => item.displayName.toLowerCase().contains(query))
+        .toList(growable: false);
+  }
+
+  Future<void> _pick(ImConversation conversation) async {
+    if (_sendingId != null) return;
+    setState(() => _sendingId = conversation.id);
+    try {
+      await widget.controller.sharePostToConversation(
+        widget.post,
+        conversation,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(conversation);
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _sendingId = null);
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '转发失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sendingId = null);
+      showAppSnackBar(context, '转发失败，请稍后重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final height = MediaQuery.sizeOf(context).height * .62;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: SizedBox(
+          height: height,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 16, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('转发给好友', style: theme.textTheme.titleMedium),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  key: const ValueKey('share_friend_search'),
+                  controller: _searchController,
+                  decoration: const InputDecoration(
+                    hintText: '搜索好友备注或昵称',
+                    prefixIcon: Icon(Icons.search_rounded),
+                    isDense: true,
+                  ),
+                  onChanged: (value) => setState(() => _query = value),
+                ),
+              ),
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: widget.controller,
+                  builder: (context, _) => _buildBody(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final controller = widget.controller;
+    final items = _conversations(controller);
+    final theme = Theme.of(context);
+    if (items.isEmpty) {
+      if (controller.loadingConversations) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      if (controller.conversationsError != null) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  controller.conversationsError!,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: () =>
+                      unawaited(controller.loadConversations(force: true)),
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _query.trim().isEmpty
+                ? '还没有私信会话\n先在抖音里和好友发过私信，就能在这里转发作品'
+                : '没有找到匹配「${_query.trim()}」的好友',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+      itemCount: items.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 2),
+      itemBuilder: (context, index) {
+        final conversation = items[index];
+        final sending = _sendingId == conversation.id;
+        return ListTile(
+          key: ValueKey('share_friend_${conversation.id}'),
+          leading: NetworkAvatar(url: conversation.avatar, size: 40),
+          title: Text(
+            conversation.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            conversation.isGroup ? '群聊' : conversation.preview,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: sending
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.send_rounded, size: 20),
+          onTap: _sendingId == null ? () => _pick(conversation) : null,
+        );
+      },
     );
   }
 }

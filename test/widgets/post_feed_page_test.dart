@@ -3,10 +3,12 @@ import 'dart:convert';
 
 import 'package:doudou/app_routes.dart';
 import 'package:doudou/models/app_preferences.dart';
+import 'package:doudou/models/im_models.dart';
 import 'package:doudou/models/remote_collection.dart';
 import 'package:doudou/models/video_post.dart';
 import 'package:doudou/screens/author_screen.dart';
 import 'package:doudou/screens/search_screen.dart';
+import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/widgets/post_feed_page.dart';
@@ -50,7 +52,11 @@ class _WriteApi extends DouyinWebApi {
       const VideoPage(items: [], cursor: null, hasMore: false);
 
   @override
-  Future<void> likePost(String awemeId, bool like) async {
+  Future<void> likePost(
+    String awemeId,
+    bool like, {
+    String referer = '',
+  }) async {
     lastLike = like;
     if (failLike) {
       throw const DouyinApiException('HTTP_403', '抖音拒绝了本次点赞测试');
@@ -87,6 +93,7 @@ class _FolderApi extends DouyinWebApi {
     String awemeId,
     bool collect, {
     int awemeType = 0,
+    String referer = '',
   }) async {
     if (collect) saves++;
   }
@@ -97,6 +104,51 @@ class _FolderApi extends DouyinWebApi {
     RemoteCollection folder,
   ) async {
     moves.add((awemeId, folder.id));
+  }
+}
+
+class _ShareIm extends DouyinImApi {
+  _ShareIm(super.web);
+
+  final shares = <(String, String)>[];
+  var failShare = false;
+
+  @override
+  Future<List<ImConversation>> loadConversations({int maxPages = 8}) async => [
+    ImConversation(
+      id: '0:1:111:222',
+      shortId: BigInt.from(22),
+      type: 1,
+      name: '好友甲',
+      remark: '甲',
+      avatar: '',
+      lastMessage: ImMessage(
+        serverId: BigInt.one,
+        type: 7,
+        sender: BigInt.from(222),
+        createdMs: 1,
+        content: '{"aweType":700,"text":"在吗"}',
+      ),
+    ),
+    ImConversation(
+      id: '0:2:99',
+      shortId: BigInt.from(99),
+      type: 2,
+      name: '群聊乙',
+      avatar: '',
+    ),
+  ];
+
+  @override
+  Future<BigInt> sendAwemeShare(
+    VideoPost post,
+    ImConversation conversation,
+  ) async {
+    if (failShare) {
+      throw const DouyinImException('SEND_8610', '私信发送受限（8610），请稍后在抖音查看');
+    }
+    shares.add((post.id, conversation.id));
+    return BigInt.from(421);
   }
 }
 
@@ -374,6 +426,89 @@ void main() {
     expect(api.saves, 1, reason: '未收藏时先调用收藏接口');
     expect(api.moves, [('folder-post', '3')]);
     expect(find.text('已收藏到「海边」'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('分享面板可把作品转发给私信好友并支持搜索', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _WriteApi();
+    final im = _ShareIm(api);
+    final controller = AppController(api: api, im: im);
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(
+          home: Scaffold(body: PostFeedPage(post: _post, active: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.share_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('转发给好友'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('post_share_friend')));
+    await tester.pumpAndSettle();
+    // 打开选择弹层后自动加载已有私信会话。
+    expect(find.byKey(const ValueKey('share_friend_search')), findsOneWidget);
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.text('群聊乙'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('share_friend_search')),
+      '群',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('甲'), findsNothing);
+    expect(find.text('群聊乙'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('share_friend_search')),
+      '',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('share_friend_0:1:111:222')));
+    await tester.pumpAndSettle();
+    expect(im.shares, [('post-1', '0:1:111:222')]);
+    expect(find.text('已转发给 甲'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('转发失败时在弹层内提示原因且不关闭选择器', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _WriteApi();
+    final im = _ShareIm(api)..failShare = true;
+    final controller = AppController(api: api, im: im);
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(
+          home: Scaffold(body: PostFeedPage(post: _post, active: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.share_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('post_share_friend')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('share_friend_0:1:111:222')));
+    await tester.pumpAndSettle();
+    expect(im.shares, isEmpty);
+    expect(find.textContaining('私信发送受限（8610）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('share_friend_search')), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
   });

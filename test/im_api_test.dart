@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:doudou/models/im_models.dart';
+import 'package:doudou/models/video_post.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -376,5 +377,96 @@ void main() {
       ImConversation(id: 'c', shortId: BigInt.one, type: 1),
     );
     expect(captured, isEmpty);
+  });
+
+  test('转发作品：视频发 msgType 8 的 aweType 800 卡片，图文发 msgType 77', () async {
+    final sent = <http.Request>[];
+    final client = MockClient((request) async {
+      sent.add(request);
+      return http.Response.bytes(_sendResponse(13579), 200);
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+
+    const video = VideoPost(
+      id: '7300000000000000001',
+      description: '海边日落',
+      author: VideoAuthor(
+        id: 'sec-author',
+        uid: '9988',
+        nickname: '阿海',
+        avatarUrl: '',
+      ),
+      coverUrl: 'https://p3.douyinpic.com/obj/abc~tplv-1:5.jpg?x=1',
+      videoUrl: 'https://example.com/v.mp4',
+      webUrl: 'https://www.douyin.com/video/7300000000000000001',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 0,
+      duration: Duration(seconds: 10),
+    );
+    final videoId = await im.sendAwemeShare(video, _conversation());
+    expect(videoId, BigInt.from(13579));
+    final videoMsg = _decode(_sentMessagePayload(sent.first));
+    expect(videoMsg[6]!.first, 8);
+    final videoCard = jsonDecode(
+      utf8.decode(videoMsg[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
+    expect(videoCard['aweType'], 800);
+    expect(videoCard['awemeType'], 0);
+    expect(videoCard['itemId'], '7300000000000000001');
+    expect(videoCard['content_title'], '海边日落');
+    expect(videoCard['uid'], '9988');
+    expect(videoCard['secUID'], 'sec-author');
+    expect(videoCard['content_name'], '阿海');
+    expect(videoCard['share_id'], startsWith('9988_'));
+    expect(videoCard['share_id'], endsWith('_7300000000000000001'));
+    final cover = videoCard['cover_url'] as Map<String, dynamic>;
+    expect(cover['url_list'], [video.coverUrl]);
+    expect(cover['uri'], 'abc');
+    expect(videoCard['content_thumb'], cover);
+    expect(videoCard.containsKey('image_count'), isFalse);
+
+    const album = VideoPost(
+      id: '7300000000000000002',
+      description: '图文记录',
+      author: VideoAuthor(
+        id: 'sec-author',
+        uid: '9988',
+        nickname: '阿海',
+        avatarUrl: '',
+      ),
+      coverUrl: 'https://p3.douyinpic.com/cover.jpg',
+      videoUrl: '',
+      webUrl: 'https://www.douyin.com/note/7300000000000000002',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 0,
+      duration: Duration.zero,
+      kind: 'images',
+      images: ['https://example.com/1.jpg', 'https://example.com/2.jpg'],
+    );
+    await im.sendAwemeShare(album, _conversation());
+    final albumMsg = _decode(_sentMessagePayload(sent.last));
+    expect(albumMsg[6]!.first, 77);
+    final albumCard = jsonDecode(
+      utf8.decode(albumMsg[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
+    expect(albumCard['aweType'], 0);
+    expect(albumCard['awemeType'], 68);
+    expect(albumCard['image_count'], 2);
+    expect(albumCard['image_index'], 0);
+    expect(albumCard['cover_url_v2'], albumCard['cover_url']);
+
+    // share_id 随当前时间戳生成；同一条作品生成的结构保持一致。
+    final built = DouyinImApi.buildShareCard(
+      video,
+      now: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+    );
+    expect(built['share_id'], '9988_1700000000000_7300000000000000001');
   });
 }

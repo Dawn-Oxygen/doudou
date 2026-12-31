@@ -9,12 +9,13 @@
 - 首页推荐 / 关注双流，长按左半屏临时加速，支持自动连播、听视频、单条循环与沉浸模式；长按右侧播放设置可切换清晰度；设置里可粘贴链接或分享文案导入作品
 - 搜索视频、用户、直播，带搜索联想、热榜入口与可逐条删除的搜索历史，支持排序与发布时间筛选
 - 评论区支持最热 / 最新排序、楼中楼回复、评论与回复点赞、图片与表情包预览、抖音官方表情
-- 私信会话列表、折叠群聊、未读角标、好友备注、发送文字与官方表情；打开会话同步服务端已读；作者主页可进入已有私信会话
+- 私信会话列表、折叠群聊、未读角标、好友备注、发送文字与官方表情；打开会话同步服务端已读；作者主页可进入已有私信会话；分享面板可把作品以卡片转发给私信好友
 - 通知中心：点赞、评论、关注、@ 我，支持按分组筛选、未读角标与分页加载、进入自动标为已读；点击直达作品，评论 / @我 类通知自动拉起评论区
 - 直播播放与弹幕消息，支持清晰度切换、HLS / FLV 切换与 Web 端内置 hls.js；Web 预览下可在直播间发言（本机抖音窗口房间页签名）
 - 作品保存：视频下载可选清晰度并支持断点续传，图文作品可逐张保存；作者主页支持批量保存已加载作品（Web 端交浏览器处理）
 - 视频弹幕：展示官方弹幕并可在当前播放进度发送弹幕；设置里可调弹幕字号与不透明度
 - 抖音收藏夹：浏览云端收藏夹、新建收藏夹并把作品收藏到指定收藏夹；「不感兴趣」在登录时会同步上报抖音
+- 点赞 / 收藏使用作品真实 `aweme_type` 与作品页 referer，提交中忽略连点，计数在写接口确认后更新
 - 个人页作品、喜欢、收藏、观看历史、收藏夹、关注与粉丝
 - 话题、音乐、热榜、作者主页等详情页
 - 登录支持扫码、Cookie 与「抖音窗口」（Web 预览服务下由本机 Edge / Chrome 页内官方签名）
@@ -99,6 +100,7 @@ flutter test --concurrency=1
 | [Amor5207/douyin-tv](https://github.com/Amor5207/douyin-tv) | GPL-3.0 | `a_bogus` 签名（Abogus.java）、Dtrait、passport 登录流程、搜索参数、直播弹幕客户端 |
 | [xianyulolo8/douyin-spark](https://github.com/xianyulolo8/douyin-spark) | MIT | 私信 protobuf 信封、命令号（100 / 301 / 610 / 2043）、会话字段含义 |
 | [81199000/DouDuo](https://github.com/81199000/DouDuo) | 见仓库 | 私信字段实测结论、本机已读标记方案、通知接口 `is_mark_read` 参数 |
+| [cv-cat/DouYin_Spider](https://github.com/cv-cat/DouYin_Spider) | 见仓库 | 私信视频 / 图文分享卡片（aweType 800 / 0）字段结构 |
 | [hnlyzxf/douyin-emoji](https://hnlyzxf.github.io/douyin-emoji/) | 见仓库 | 仅用于核对抖音表情元数据（隐藏 / 限时表情与完整表情库），未引入其代码或图片资源 |
 | [EmojiCenter](https://www.emojicenter.com/zh/douyin-emojis/)、[Emojiall](https://www.emojiall.com/zh-hans/platform-douyin)、[HaoEmoji](https://www.haoemoji.com/) | 第三方资料站 | 表情名称与分类对照 |
 

@@ -393,4 +393,29 @@ void main() {
       expect(music.webUrl, 'https://www.douyin.com/music/m-1');
     });
   });
+
+  group('aweme_type', () {
+    test('解析真实 aweme_type，缺省时按图文/视频兜底', () {
+      final post = VideoPost.fromDouyin({..._videoJson(), 'aweme_type': 61});
+      expect(post.awemeType, 61);
+      expect(post.collectAwemeType, 61);
+      expect(post.toJson()['awemeType'], 61);
+      expect(VideoPost.fromSnapshot(post.toJson()).awemeType, 61);
+
+      final fallback = VideoPost.fromDouyin(_videoJson());
+      expect(fallback.awemeType, 0);
+      expect(fallback.collectAwemeType, 0);
+
+      final image = VideoPost.fromDouyin({
+        ..._videoJson(),
+        'aweme_type': 68,
+        'images': [
+          {
+            'url_list': ['https://example.com/1.jpg'],
+          },
+        ],
+      });
+      expect(image.collectAwemeType, 68);
+    });
+  });
 }

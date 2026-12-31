@@ -72,6 +72,8 @@ class _InteractionApi extends DouyinWebApi {
 
   final List<(String, bool)> likes = [];
   final List<(String, bool, int)> collects = [];
+  final List<String> likeReferers = [];
+  final List<String> collectReferers = [];
   final List<(String, String, bool)> follows = [];
   Future<void>? likeGate;
   Object? likeError;
@@ -86,8 +88,13 @@ class _InteractionApi extends DouyinWebApi {
       const VideoPage(items: [], cursor: null, hasMore: false);
 
   @override
-  Future<void> likePost(String awemeId, bool like) async {
+  Future<void> likePost(
+    String awemeId,
+    bool like, {
+    String referer = '',
+  }) async {
     likes.add((awemeId, like));
+    likeReferers.add(referer);
     final gate = likeGate;
     if (gate != null) await gate;
     if (likeError != null) throw likeError!;
@@ -98,8 +105,10 @@ class _InteractionApi extends DouyinWebApi {
     String awemeId,
     bool collect, {
     int awemeType = 0,
+    String referer = '',
   }) async {
     collects.add((awemeId, collect, awemeType));
+    collectReferers.add(referer);
     if (collectError != null) throw collectError!;
   }
 
@@ -118,6 +127,7 @@ VideoPost _serverPost(
   int followStatus = 0,
   int likeCount = 10,
   bool image = false,
+  int awemeType = 0,
 }) => VideoPost(
   id: id,
   description: '作品 $id',
@@ -138,6 +148,7 @@ VideoPost _serverPost(
   duration: const Duration(seconds: 10),
   kind: image ? 'images' : 'video',
   images: image ? ['https://example.com/$id.jpg'] : const [],
+  awemeType: awemeType,
   liked: liked,
   saved: saved,
 );
@@ -488,5 +499,34 @@ void main() {
     await controller.markConversationRead(folded);
     expect(controller.foldedUnread, 0);
     expect(controller.unreadMessages, 2);
+  });
+
+  test('收藏传真实 aweme_type 与作品 referer，取消后计数恢复且连点只发一次', () async {
+    final api = _InteractionApi();
+    final controller = await _loggedInController(api);
+    final post = _serverPost('typed', awemeType: 61);
+    expect(post.collectAwemeType, 61);
+
+    expect(await controller.toggleSave(post), isTrue);
+    expect(api.collects.single, ('typed', true, 61));
+    expect(api.collectReferers.single, 'https://www.douyin.com/video/typed');
+    expect(controller.collectCountOf(post), 1);
+
+    expect(await controller.toggleSave(post), isTrue);
+    expect(api.collects.last, ('typed', false, 61));
+    expect(controller.collectCountOf(post), 0);
+    expect(controller.isSaved(post), isFalse);
+
+    final gate = Completer<void>();
+    api.likeGate = gate.future;
+    final first = controller.toggleLike(post);
+    final second = controller.toggleLike(post);
+    expect(api.likes, hasLength(1), reason: '提交中再次点击不应重复写接口');
+    gate.complete();
+    expect(await first, isTrue);
+    expect(await second, isTrue, reason: '重复点击被忽略并视为已受理');
+    expect(api.likes, hasLength(1));
+    expect(api.likeReferers.single, 'https://www.douyin.com/video/typed');
+    api.likeGate = null;
   });
 }

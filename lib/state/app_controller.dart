@@ -73,7 +73,12 @@ class AppController extends ChangeNotifier {
   final Map<String, bool> _confirmedLiked = <String, bool>{};
   final Map<String, bool> _confirmedSaved = <String, bool>{};
   final Map<String, int> _confirmedLikeCounts = <String, int>{};
+  final Map<String, int> _confirmedCollectCounts = <String, int>{};
   final Map<String, int> _confirmedFollowStatus = <String, int>{};
+
+  /// 正在提交点赞 / 收藏的作品，避免连点重复发送同一个写请求。
+  final Set<String> _likingIds = <String>{};
+  final Set<String> _savingIds = <String>{};
   String? _interactionError;
 
   /// 本机已读标记：会话 id → 已读到的最后一条消息 id。
@@ -363,6 +368,11 @@ class AppController extends ChangeNotifier {
       ? (_confirmedLikeCounts[post.id] ?? post.likeCount)
       : post.likeCount;
 
+  /// 服务端 `collect_count` 同样已包含当前账号的收藏，收藏/取消确认后才增减。
+  int collectCountOf(VideoPost post) => hasCookie
+      ? (_confirmedCollectCounts[post.id] ?? post.collectCount)
+      : post.collectCount;
+
   Future<bool> toggleLike(VideoPost post) async {
     if (!hasCookie) {
       _interactionError = '请先登录抖音后再点赞';
@@ -374,9 +384,16 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    // 上一次点赞请求还没确认时忽略连点，避免把同一个写请求发两次。
+    if (_likingIds.contains(post.id)) return true;
     final target = !isLiked(post);
+    _likingIds.add(post.id);
     try {
-      await api.likePost(post.id, target);
+      await api.likePost(
+        post.id,
+        target,
+        referer: post.webUrl.isNotEmpty ? post.webUrl : '',
+      );
       _confirmedLiked[post.id] = target;
       final nextCount = likeCountOf(post) + (target ? 1 : -1);
       _confirmedLikeCounts[post.id] = nextCount < 0 ? 0 : nextCount;
@@ -387,6 +404,8 @@ class AppController extends ChangeNotifier {
       _interactionError = _interactionMessage(error, '点赞失败，请稍后重试');
       notifyListeners();
       return false;
+    } finally {
+      _likingIds.remove(post.id);
     }
   }
 
@@ -401,14 +420,19 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+    if (_savingIds.contains(post.id)) return true;
     final target = !isSaved(post);
+    _savingIds.add(post.id);
     try {
       await api.collectPost(
         post.id,
         target,
-        awemeType: post.isImagePost ? 68 : 0,
+        awemeType: post.collectAwemeType,
+        referer: post.webUrl.isNotEmpty ? post.webUrl : '',
       );
       _confirmedSaved[post.id] = target;
+      final nextCount = collectCountOf(post) + (target ? 1 : -1);
+      _confirmedCollectCounts[post.id] = nextCount < 0 ? 0 : nextCount;
       _interactionError = null;
       notifyListeners();
       return true;
@@ -416,6 +440,26 @@ class AppController extends ChangeNotifier {
       _interactionError = _interactionMessage(error, '收藏失败，请稍后重试');
       notifyListeners();
       return false;
+    } finally {
+      _savingIds.remove(post.id);
+    }
+  }
+
+  /// 把作品以私信卡片转发给已有会话的好友。
+  Future<BigInt> sharePostToConversation(
+    VideoPost post,
+    ImConversation conversation,
+  ) async {
+    if (!hasCookie) {
+      throw const DouyinApiException('LOGIN_REQUIRED', '转发作品需要先登录 Cookie');
+    }
+    if (post.id.isEmpty) {
+      throw const DouyinApiException('SHARE_INVALID', '作品标识缺失，无法转发');
+    }
+    try {
+      return await im.sendAwemeShare(post, conversation);
+    } on DouyinImException catch (error) {
+      throw DouyinApiException(error.code, error.message);
     }
   }
 
@@ -461,7 +505,10 @@ class AppController extends ChangeNotifier {
     _confirmedLiked.clear();
     _confirmedSaved.clear();
     _confirmedLikeCounts.clear();
+    _confirmedCollectCounts.clear();
     _confirmedFollowStatus.clear();
+    _likingIds.clear();
+    _savingIds.clear();
     _interactionError = null;
   }
 
@@ -611,9 +658,12 @@ class AppController extends ChangeNotifier {
       await api.collectPost(
         post.id,
         true,
-        awemeType: post.isImagePost ? 68 : 0,
+        awemeType: post.collectAwemeType,
+        referer: post.webUrl.isNotEmpty ? post.webUrl : '',
       );
       _confirmedSaved[post.id] = true;
+      final nextCount = collectCountOf(post) + 1;
+      _confirmedCollectCounts[post.id] = nextCount;
       notifyListeners();
     }
     await api.moveToCollectionFolder(post.id, folder);

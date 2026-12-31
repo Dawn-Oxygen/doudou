@@ -150,6 +150,7 @@ class VideoPost {
     this.location = '',
     this.liked = false,
     this.saved = false,
+    this.awemeType = 0,
   });
 
   final String id;
@@ -184,8 +185,17 @@ class VideoPost {
   /// 当前登录用户是否已收藏（接口字段 `collect_stat`）。
   final bool saved;
 
+  /// 接口返回的 `aweme_type`（0 普通视频 / 68 图文等）。
+  ///
+  /// 收藏接口要求传作品真实类型，不能把非图文作品一律写成 0。
+  final int awemeType;
+
   bool get isImagePost =>
       kind == 'images' || (videoUrl.isEmpty && images.isNotEmpty);
+
+  /// 收藏接口使用的 `aweme_type`：优先服务端原值，缺省按图文/视频兜底。
+  int get collectAwemeType =>
+      awemeType != 0 ? awemeType : (isImagePost ? 68 : 0);
 
   bool get hasPlayableMedia => videoUrl.isNotEmpty || images.isNotEmpty;
 
@@ -259,6 +269,7 @@ class VideoPost {
       location: _text(poi['poi_name'] ?? _map(json['location'])['name']),
       liked: _int(json['user_digged']) == 1,
       saved: _int(json['collect_stat']) == 1,
+      awemeType: _awemeTypeOf(json, isImage),
     );
   }
 
@@ -302,6 +313,7 @@ class VideoPost {
     'tags': tags,
     'hashtags': hashtags.map((tag) => tag.toJson()).toList(growable: false),
     'location': location,
+    'awemeType': awemeType,
   };
 
   factory VideoPost.fromSnapshot(Map<String, dynamic> json) {
@@ -351,8 +363,15 @@ class VideoPost {
           .where((tag) => tag.isUsable)
           .toList(growable: false),
       location: _text(json['location']),
+      awemeType: _int(json['awemeType']),
     );
   }
+}
+
+int _awemeTypeOf(Map<String, dynamic> json, bool isImage) {
+  final raw = _int(json['aweme_type'] ?? json['awemeType']);
+  if (raw != 0) return raw;
+  return isImage ? 68 : 0;
 }
 
 class CommentTextExtra {

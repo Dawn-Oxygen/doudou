@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../models/im_models.dart';
+import '../models/video_post.dart';
 import 'douyin_web_api.dart';
 
 /// 抖音网页私信接口异常。
@@ -361,6 +362,83 @@ class DouyinImApi {
   ) {
     final content = jsonEncode(emoji.toMessageContent());
     return _sendContent(content, conversation, msgType: 5);
+  }
+
+  /// 转发作品为私信卡片：视频用消息类型 8（`aweType=800`），图文用 77。
+  ///
+  /// 卡片字段对齐网页分享面板发出的内容（cover_url / content_thumb 的
+  /// `{uri, url_list}`、share_id 等），参考 DouYin_Spider 的
+  /// `build_share_aweme_content` / `build_share_photos_content`。
+  Future<BigInt> sendAwemeShare(VideoPost post, ImConversation conversation) {
+    if (post.id.isEmpty) {
+      throw const DouyinImException('SHARE_INVALID', '作品标识缺失，无法转发');
+    }
+    final card = buildShareCard(post);
+    return _sendContent(
+      jsonEncode(card),
+      conversation,
+      msgType: post.isImagePost ? 77 : 8,
+    );
+  }
+
+  /// 生成作品分享卡片的内容 JSON（可直接展示在私信里）。
+  static Map<String, dynamic> buildShareCard(VideoPost post, {DateTime? now}) {
+    final isImage = post.isImagePost;
+    final uid = post.author.uid;
+    final stamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final shareId = uid.isNotEmpty && post.id.isNotEmpty
+        ? '${uid}_${stamp}_${post.id}'
+        : '';
+    final cover = post.coverUrl.isEmpty ? null : _shareImage(post.coverUrl);
+    final card = <String, dynamic>{
+      'aweType': isImage ? 0 : 800,
+      'awemeType': isImage ? 68 : 0,
+      'content_name': post.author.nickname,
+      'content_title': post.description,
+      'itemId': post.id,
+      'secUID': post.author.id,
+      'uid': uid,
+      'share_id': shareId,
+      'share_with_timestamp': 0,
+      'is_aigc': false,
+      'is_hot_spot_video': false,
+      'is_live_photo': 0,
+      'is_slides': false,
+      'is_story': false,
+      'is_text': 0,
+      'share_info': <Object>[],
+      'anchor_info': <String, Object>{},
+      'poi_track_params': <String, Object>{},
+      'ai_ext': '{}',
+    };
+    if (cover != null) {
+      card['content_thumb'] = cover;
+      card['cover_url'] = cover;
+    }
+    if (isImage) {
+      card['cover_url_v2'] =
+          cover ?? <String, Object>{'uri': '', 'url_list': <String>[]};
+      card['image_count'] = post.images.isEmpty ? 1 : post.images.length;
+      card['image_index'] = 0;
+    }
+    return card;
+  }
+
+  static Map<String, Object> _shareImage(String url) {
+    var path = Uri.tryParse(url)?.path ?? '';
+    if (path.startsWith('/obj/')) {
+      path = path.substring(5);
+    } else if (path.startsWith('/')) {
+      path = path.substring(1);
+    }
+    final tilde = path.indexOf('~');
+    if (tilde >= 0) path = path.substring(0, tilde);
+    final dot = path.lastIndexOf('.');
+    if (dot >= 0 && path.length - dot <= 5) path = path.substring(0, dot);
+    return <String, Object>{
+      'uri': path,
+      'url_list': <String>[url],
+    };
   }
 
   Future<BigInt> _sendContent(

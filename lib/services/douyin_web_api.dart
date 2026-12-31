@@ -1109,13 +1109,18 @@ class DouyinWebApi {
   ///
   /// 与 MyDouyin 一致：`commit/item/digg` 传 `type=1` 点赞、`type=0` 取消，
   /// 走 `www-hj.douyin.com` 写入域与 17.4.0 基础参数。
-  Future<void> likePost(String awemeId, bool like) async {
+  Future<void> likePost(
+    String awemeId,
+    bool like, {
+    String referer = '',
+  }) async {
     _requireLogin('点赞');
     await _post(
       '/aweme/v1/web/commit/item/digg/',
       const {},
       form: {'aweme_id': awemeId, 'item_type': '0', 'type': like ? '1' : '0'},
       write: true,
+      referer: referer.isEmpty ? null : referer,
     );
   }
 
@@ -1153,6 +1158,7 @@ class DouyinWebApi {
     String awemeId,
     bool collect, {
     int awemeType = 0,
+    String referer = '',
   }) async {
     _requireLogin('收藏');
     await _post(
@@ -1164,6 +1170,7 @@ class DouyinWebApi {
         'aweme_type': '$awemeType',
       },
       write: true,
+      referer: referer.isEmpty ? null : referer,
     );
   }
 
