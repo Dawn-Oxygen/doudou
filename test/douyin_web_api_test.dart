@@ -1325,6 +1325,88 @@ void main() {
     expect(countRequest.url.queryParameters['need_social_count'], '1');
   });
 
+  test('通知分页以 max_time 为游标，只有首页携带 is_mark_read=1', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/notice/') {
+        final maxTime = request.url.queryParameters['max_time'];
+        if (maxTime == '0') {
+          return _json({
+            'status_code': 0,
+            'has_more': 1,
+            'max_time': 1700000000,
+            'notice_list_v2': [
+              {
+                'nid_str': 'n1',
+                'type': 41,
+                'create_time': 1700000001,
+                'aweme_id': 'aweme-1',
+                'digg': {
+                  'from_user': [
+                    {'uid': 1, 'sec_uid': 's1', 'nickname': '甲'},
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        return _json({
+          'status_code': 0,
+          'has_more': 0,
+          'max_time': 1600000000,
+          'notice_list_v2': [
+            {
+              'nid_str': 'n2',
+              'type': 31,
+              'create_time': 1690000000,
+              'comment': {
+                'comment': {'text': '旧评论'},
+                'aweme': {'aweme_id': 'aweme-2', 'desc': '旧作品'},
+              },
+            },
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final first = await api.fetchNoticesPage(group: 700, markRead: true);
+    expect(first.items.single.id, 'n1');
+    expect(first.items.single.awemeId, 'aweme-1');
+    expect(first.maxTime, 1700000000);
+    expect(first.hasMore, isTrue);
+
+    final second = await api.fetchNoticesPage(
+      group: 700,
+      markRead: true,
+      maxTime: first.maxTime,
+    );
+    expect(second.items.single.id, 'n2');
+    expect(second.items.single.opensComments, isTrue);
+    expect(second.hasMore, isFalse);
+    expect(second.maxTime, 1600000000);
+
+    final noticeRequests = captured
+        .where((request) => request.url.path == '/aweme/v1/web/notice/')
+        .toList();
+    expect(noticeRequests, hasLength(2));
+    expect(noticeRequests.first.url.queryParameters['max_time'], '0');
+    expect(noticeRequests.first.url.queryParameters['is_mark_read'], '1');
+    expect(noticeRequests.last.url.queryParameters['max_time'], '1700000000');
+    expect(
+      noticeRequests.last.url.queryParameters['is_mark_read'],
+      '0',
+      reason: '翻页请求不能重复标记已读',
+    );
+  });
+
   test('批量读取私信联系人备注', () async {
     final captured = <http.Request>[];
     final client = MockClient((request) async {

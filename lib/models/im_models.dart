@@ -631,6 +631,9 @@ class DouyinNotice {
   final String secUid;
   final String actorName;
 
+  /// 评论 / @我 类通知可以顺手打开对应作品的评论区。
+  bool get opensComments => type == 31 || type == 45;
+
   /// 通知关联的作品 ID；有点赞/评论类通知时可用于直接跳转到对应作品。
   final String awemeId;
 
@@ -741,6 +744,19 @@ class DouyinNotice {
       awemeId: awemeId,
     );
   }
+}
+
+/// 一页通知：`max_time` 作为下一页的翻页游标。
+class NoticePage {
+  const NoticePage({
+    required this.items,
+    required this.maxTime,
+    required this.hasMore,
+  });
+
+  final List<DouyinNotice> items;
+  final int maxTime;
+  final bool hasMore;
 }
 
 String _actorTitle(Map<String, dynamic> actor, String action) {

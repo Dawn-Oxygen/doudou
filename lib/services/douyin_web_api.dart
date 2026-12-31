@@ -970,28 +970,45 @@ class DouyinWebApi {
   ///
   /// [group] 取抖音真实的 `notice_group`：700 全部 / 401 粉丝 / 601 @我 /
   /// 2 评论 / 3 点赞 / 520 弹幕。默认读取全部。
-  /// [markRead] 为 true 时让服务端把这批通知标记为已读（MyDouyin NoticesRead：
-  /// 首页 `is_mark_read=1`）。
-  Future<List<DouyinNotice>> fetchNotices({
+  /// [markRead] 为 true 且是第一页时让服务端把这批通知标记为已读
+  /// （MyDouyin NoticesRead：`is_mark_read=1` 只随首页发送）。
+  /// [maxTime] 是上一页响应里的 `max_time`，0 表示从最新一页开始。
+  Future<NoticePage> fetchNoticesPage({
     int group = 700,
     bool markRead = false,
+    int maxTime = 0,
   }) async {
     _requireLogin('读取通知');
     final data = await _get('/aweme/v1/web/notice/', {
       'is_new_notice': '1',
-      'is_mark_read': markRead ? '1' : '0',
+      'is_mark_read': markRead && maxTime == 0 ? '1' : '0',
       'count': '20',
       'notice_group': '$group',
       'min_time': '0',
-      'max_time': '0',
+      'max_time': '$maxTime',
     });
     final raw = data['notice_list_v2'] ?? data['notice_list'];
-    if (raw is! List) return const [];
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(DouyinNotice.fromJson)
-        .where((notice) => notice.id.isNotEmpty)
-        .toList(growable: false);
+    final items = raw is List
+        ? raw
+              .whereType<Map<String, dynamic>>()
+              .map(DouyinNotice.fromJson)
+              .where((notice) => notice.id.isNotEmpty)
+              .toList(growable: false)
+        : const <DouyinNotice>[];
+    return NoticePage(
+      items: items,
+      maxTime: _int(data['max_time']),
+      hasMore: _int(data['has_more']) != 0 && items.isNotEmpty,
+    );
+  }
+
+  /// 读取一页通知条目（不分页封装的便捷方法）。
+  Future<List<DouyinNotice>> fetchNotices({
+    int group = 700,
+    bool markRead = false,
+  }) async {
+    final page = await fetchNoticesPage(group: group, markRead: markRead);
+    return page.items;
   }
 
   /// 未读通知总数（MyDouyin Unread：`/notice/count/` 的 `notice_count` 分组求和）。

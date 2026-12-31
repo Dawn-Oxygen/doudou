@@ -58,6 +58,9 @@ class AppController extends ChangeNotifier {
   int _unreadMessages = 0;
   int _unreadNotices = 0;
   int _noticeGroup = 700;
+  int _noticeMaxTime = 0;
+  bool _noticesHasMore = false;
+  bool _loadingMoreNotices = false;
   final List<VideoPost> _posts = <VideoPost>[];
   final List<VideoPost> _followingPosts = <VideoPost>[];
   final Set<String> _imported = <String>{};
@@ -171,7 +174,12 @@ class AppController extends ChangeNotifier {
   bool get loadingNotices => _loadingNotices;
   String? get noticesError => _noticesError;
   int get unreadNotices => _unreadNotices;
+
+  /// 底部「消息」与侧边栏角标：私信未读 + 通知未读。
+  int get unreadTotal => _unreadMessages + _unreadNotices;
   int get noticeGroup => _noticeGroup;
+  bool get noticesHasMore => _noticesHasMore;
+  bool get loadingMoreNotices => _loadingMoreNotices;
   List<LiveRoom> get liveRooms => List.unmodifiable(_liveRooms);
   bool get loadingLive => _loadingLive;
   bool get loadingMoreLive => _loadingMoreLive;
@@ -699,6 +707,9 @@ class AppController extends ChangeNotifier {
     _unreadMessages = 0;
     _unreadNotices = 0;
     _noticeGroup = 700;
+    _noticeMaxTime = 0;
+    _noticesHasMore = false;
+    _loadingMoreNotices = false;
     notifyListeners();
     unawaited(loadFeed(force: true));
   }
@@ -1064,11 +1075,15 @@ class AppController extends ChangeNotifier {
     _noticesError = null;
     notifyListeners();
     try {
+      final page = await api.fetchNoticesPage(
+        group: _noticeGroup,
+        markRead: markRead,
+      );
       _notices
         ..clear()
-        ..addAll(
-          await api.fetchNotices(group: _noticeGroup, markRead: markRead),
-        );
+        ..addAll(page.items);
+      _noticeMaxTime = page.maxTime;
+      _noticesHasMore = page.hasMore;
       if (markRead) _unreadNotices = 0;
     } on DouyinApiException catch (error) {
       _noticesError = error.message;
@@ -1076,6 +1091,29 @@ class AppController extends ChangeNotifier {
       _noticesError = '通知加载失败，请稍后重试';
     } finally {
       _loadingNotices = false;
+      notifyListeners();
+    }
+  }
+
+  /// 加载当前分组的下一页通知（游标为上一页响应的 `max_time`）。
+  Future<void> loadMoreNotices() async {
+    if (_loadingNotices || _loadingMoreNotices) return;
+    if (!_noticesHasMore || !hasCookie) return;
+    _loadingMoreNotices = true;
+    notifyListeners();
+    try {
+      final page = await api.fetchNoticesPage(
+        group: _noticeGroup,
+        maxTime: _noticeMaxTime,
+      );
+      final known = _notices.map((item) => item.id).toSet();
+      _notices.addAll(page.items.where((item) => known.add(item.id)));
+      _noticeMaxTime = page.maxTime;
+      _noticesHasMore = page.hasMore;
+    } catch (_) {
+      // 翻页失败保留当前列表，下次滚动到底部再试。
+    } finally {
+      _loadingMoreNotices = false;
       notifyListeners();
     }
   }
@@ -1106,10 +1144,15 @@ class AppController extends ChangeNotifier {
     _loadingNotices = true;
     notifyListeners();
     try {
-      final list = await api.fetchNotices(group: _noticeGroup, markRead: true);
+      final page = await api.fetchNoticesPage(
+        group: _noticeGroup,
+        markRead: true,
+      );
       _notices
         ..clear()
-        ..addAll(list);
+        ..addAll(page.items);
+      _noticeMaxTime = page.maxTime;
+      _noticesHasMore = page.hasMore;
       _unreadNotices = 0;
       _noticesError = null;
     } on DouyinApiException catch (error) {

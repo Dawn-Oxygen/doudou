@@ -1180,5 +1180,104 @@ void main() {
       expect(find.text('选择下载清晰度'), findsNothing);
       expect(tester.takeException(), isNull);
     });
+
+    _surfaceTest('播放设置可切换清晰度并重建播放器', (tester) async {
+      const post = VideoPost(
+        id: 'quality-play-post',
+        description: '清晰度播放',
+        author: VideoAuthor(id: 'test-author', nickname: '作者', avatarUrl: ''),
+        coverUrl: '',
+        videoUrl: 'https://video.example.test/first.mp4',
+        playUrls: [
+          'https://video.example.test/first.mp4',
+          'https://video.example.test/second.mp4',
+        ],
+        webUrl: '',
+        likeCount: 0,
+        commentCount: 0,
+        shareCount: 0,
+        collectCount: 0,
+        duration: Duration(seconds: 30),
+        videoSources: [
+          VideoSource(
+            label: '超清 1080P',
+            url: 'https://video.example.test/1080.mp4',
+            bitRate: 2400000,
+          ),
+          VideoSource(
+            label: '高清 720P',
+            url: 'https://video.example.test/720.mp4',
+            bitRate: 1200000,
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: MaterialApp(
+            navigatorObservers: [appRouteObserver],
+            home: const Scaffold(body: PostFeedPage(post: post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(platform.sources, hasLength(1));
+      expect(
+        '${platform.sources.values.first.uri}',
+        'https://video.example.test/first.mp4',
+      );
+
+      final rect = tester.getRect(_surface);
+      await tester.longPressAt(
+        Offset(rect.left + rect.width * .75, rect.center.dy),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const ValueKey('player_quality_auto')),
+            )
+            .selected,
+        isTrue,
+      );
+      expect(
+        find.byKey(const ValueKey('player_quality_超清 1080P')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('player_quality_高清 720P')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('player_quality_高清 720P')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('player_quality_高清 720P')),
+        findsNothing,
+        reason: '选择清晰度后关闭播放设置弹层',
+      );
+      expect(platform.sources, hasLength(2));
+      expect(
+        '${platform.sources.values.last.uri}',
+        'https://video.example.test/720.mp4',
+      );
+
+      // 重新打开播放设置，已选档位保持选中。
+      final nextRect = tester.getRect(_surface);
+      await tester.longPressAt(
+        Offset(nextRect.left + nextRect.width * .75, nextRect.center.dy),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.byKey(const ValueKey('player_quality_高清 720P')),
+            )
+            .selected,
+        isTrue,
+      );
+      await _closeOptions(tester);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

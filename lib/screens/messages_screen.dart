@@ -6,6 +6,7 @@ import '../models/im_models.dart';
 import '../models/video_post.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/comments_sheet.dart';
 import '../widgets/common.dart';
 import '../widgets/login_sheet.dart';
 import '../widgets/ui_kit.dart';
@@ -145,9 +146,9 @@ class _MessagesScreenState extends State<MessagesScreen>
         title: Row(
           children: [
             const Text('消息'),
-            if (controller.unreadMessages > 0) ...[
+            if (controller.unreadTotal > 0) ...[
               const SizedBox(width: AppTheme.spaceSm),
-              CountBadge(count: controller.unreadMessages),
+              CountBadge(count: controller.unreadTotal),
             ],
           ],
         ),
@@ -566,10 +567,19 @@ class _ConversationTileState extends State<_ConversationTile> {
   }
 }
 
-class _NoticeList extends StatelessWidget {
+class _NoticeList extends StatefulWidget {
   const _NoticeList({required this.controller});
 
   final AppController controller;
+
+  @override
+  State<_NoticeList> createState() => _NoticeListState();
+}
+
+class _NoticeListState extends State<_NoticeList> {
+  final _scrollController = ScrollController();
+
+  AppController get controller => widget.controller;
 
   static const _groups = <(int, String)>[
     (700, '全部'),
@@ -579,6 +589,28 @@ class _NoticeList extends StatelessWidget {
     (601, '@我'),
   ];
 
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.extentAfter < 400 &&
+        controller.noticesHasMore &&
+        !controller.loadingMoreNotices) {
+      unawaited(controller.loadMoreNotices());
+    }
+  }
+
   Future<void> _openNotice(BuildContext context, DouyinNotice notice) async {
     final awemeId = notice.awemeId;
     if (awemeId.isNotEmpty) {
@@ -587,11 +619,18 @@ class _NoticeList extends StatelessWidget {
           'https://www.douyin.com/video/$awemeId',
         );
         if (!context.mounted) return;
-        await Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (_) => VideoFeedScreen(posts: [post]),
+        final navigator = Navigator.of(context);
+        unawaited(
+          navigator.push(
+            MaterialPageRoute<void>(
+              builder: (_) => VideoFeedScreen(posts: [post]),
+            ),
           ),
         );
+        if (notice.opensComments) {
+          // 评论 / @我 类通知直接拉起对应作品的评论区。
+          await showCommentsSheet(context, post);
+        }
         return;
       } catch (_) {
         if (!context.mounted) return;
@@ -654,11 +693,32 @@ class _NoticeList extends StatelessWidget {
       body = RefreshIndicator(
         onRefresh: () => controller.loadNotices(force: true),
         child: ListView.separated(
+          controller: _scrollController,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          itemCount: controller.notices.length,
+          itemCount:
+              controller.notices.length + (controller.noticesHasMore ? 1 : 0),
           separatorBuilder: (_, _) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
+            if (index == controller.notices.length) {
+              return Center(
+                child: controller.loadingMoreNotices
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : TextButton(
+                        key: const ValueKey('notice_load_more'),
+                        onPressed: () =>
+                            unawaited(controller.loadMoreNotices()),
+                        child: const Text('加载更多'),
+                      ),
+              );
+            }
             final notice = controller.notices[index];
             final openable =
                 notice.awemeId.isNotEmpty || notice.secUid.isNotEmpty;

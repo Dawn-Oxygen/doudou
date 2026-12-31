@@ -20,8 +20,10 @@ const _author = VideoAuthor(
 );
 
 class _AuthorApi extends DouyinWebApi {
-  _AuthorApi()
+  _AuthorApi({this.posts = const []})
     : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  final List<VideoPost> posts;
 
   @override
   Future<VideoAuthor> fetchUserProfile(String secUid) async => _author;
@@ -31,7 +33,7 @@ class _AuthorApi extends DouyinWebApi {
     String secUid, {
     String? cursor,
     int count = 12,
-  }) async => const VideoPage(items: [], cursor: null, hasMore: false);
+  }) async => VideoPage(items: posts, cursor: null, hasMore: false);
 }
 
 class _AuthorIm extends DouyinImApi {
@@ -62,12 +64,14 @@ class _AuthorIm extends DouyinImApi {
 Future<AppController> _pumpAuthor(
   WidgetTester tester, {
   required List<ImConversation> conversations,
+  List<VideoPost> posts = const [],
+  Future<int> Function(VideoPost post)? saveMedia,
 }) async {
   SharedPreferences.setMockInitialValues({
     'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
   });
   final controller = AppController(
-    api: _AuthorApi(),
+    api: _AuthorApi(posts: posts),
     im: _AuthorIm(conversations: conversations),
   );
   addTearDown(controller.dispose);
@@ -75,7 +79,9 @@ Future<AppController> _pumpAuthor(
   await tester.pumpWidget(
     AppScope(
       controller: controller,
-      child: const MaterialApp(home: AuthorScreen(author: _author)),
+      child: MaterialApp(
+        home: AuthorScreen(author: _author, saveMedia: saveMedia),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -115,6 +121,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ImChatScreen), findsNothing);
     expect(find.textContaining('没有找到与 作者甲 的私信会话'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('批量保存先确认，再逐条保存并汇总结果', (tester) async {
+    const post = VideoPost(
+      id: 'batch-1',
+      description: '图文作品',
+      author: _author,
+      coverUrl: '',
+      videoUrl: '',
+      webUrl: 'https://www.douyin.com/note/batch-1',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 0,
+      duration: Duration.zero,
+      kind: 'images',
+      images: ['https://example.com/1.jpg'],
+    );
+    final saved = <String>[];
+    await _pumpAuthor(
+      tester,
+      conversations: const [],
+      posts: const [post],
+      saveMedia: (post) async {
+        saved.add(post.id);
+        return 1;
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('author_batch_download')));
+    await tester.pumpAndSettle();
+    expect(find.text('批量保存作品'), findsOneWidget);
+    expect(find.textContaining('1 条作品'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('author_batch_confirm')));
+    await tester.pumpAndSettle();
+    expect(saved, ['batch-1']);
+    expect(find.text('已保存 1 条作品到「抖抖」目录'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('批量保存失败时汇总失败条数', (tester) async {
+    const bad = VideoPost(
+      id: 'batch-fail',
+      description: '会被磁盘错误打断的作品',
+      author: _author,
+      coverUrl: '',
+      videoUrl: 'https://example.com/v.mp4',
+      webUrl: 'https://www.douyin.com/video/batch-fail',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 0,
+      duration: Duration(seconds: 1),
+    );
+    await _pumpAuthor(
+      tester,
+      conversations: const [],
+      posts: const [bad],
+      saveMedia: (post) async => throw StateError('磁盘已满'),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('author_batch_download')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('author_batch_confirm')));
+    await tester.pumpAndSettle();
+    expect(find.text('已保存 0 条，1 条保存失败'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
   });

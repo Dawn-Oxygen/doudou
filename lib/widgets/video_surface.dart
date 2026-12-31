@@ -50,6 +50,13 @@ class _VideoSurfaceState extends State<VideoSurface> {
   List<String> _sources = const [];
   int _sourceIndex = 0;
   bool _refreshedSources = false;
+
+  /// 作品可选的清晰度档位（来自 `video.bit_rate`）；`_qualityIndex < 0` 表示自动。
+  List<VideoSource> _qualityOptions = const [];
+  int _qualityIndex = -1;
+
+  /// 切换清晰度/播放源时先记下当前进度，新控制器就绪后恢复。
+  Duration? _pendingSeek;
   AppPreferences? _preferences;
   AppController? _app;
   Timer? _progressTimer;
@@ -148,7 +155,17 @@ class _VideoSurfaceState extends State<VideoSurface> {
 
   void _ensureSources() {
     if (_sources.isNotEmpty) return;
-    _sources = playableVideoSources(widget.post);
+    _qualityOptions = widget.post.videoSources;
+    _applySources();
+  }
+
+  /// 自动：使用全部可播放地址逐一兜底；指定清晰度：只播放该档地址。
+  void _applySources() {
+    if (_qualityIndex >= 0 && _qualityIndex < _qualityOptions.length) {
+      _sources = [_qualityOptions[_qualityIndex].url];
+    } else {
+      _sources = playableVideoSources(widget.post);
+    }
     _sourceIndex = 0;
   }
 
@@ -189,6 +206,15 @@ class _VideoSurfaceState extends State<VideoSurface> {
       await controller.setLooping(_shouldLoop);
       await controller.setPlaybackSpeed(_preferences!.playbackSpeed);
       await _restoreProgress(controller);
+      final pending = _pendingSeek;
+      if (pending != null && pending > Duration.zero) {
+        _pendingSeek = null;
+        try {
+          await controller.seekTo(pending);
+        } catch (_) {
+          // 平台不支持初始化后立即跳转时忽略，从头播放即可。
+        }
+      }
       _startProgressTimer();
       if (widget.active && _preferences!.autoPlay) await _play(controller);
       if (mounted) setState(() {});
@@ -320,6 +346,9 @@ class _VideoSurfaceState extends State<VideoSurface> {
           ? post.playUrls
           : (post.videoUrl.isEmpty ? const <String>[] : [post.videoUrl]);
       if (urls.isEmpty) return false;
+      // 刷新拿到的是最新签名地址，清晰度选择回到自动、按新地址重新兜底。
+      _qualityOptions = post.videoSources;
+      _qualityIndex = -1;
       _sources = urls;
       _sourceIndex = 0;
       _refreshedSources = false;
@@ -332,10 +361,30 @@ class _VideoSurfaceState extends State<VideoSurface> {
   Future<void> _switchSource(int index) async {
     if (index < 0 || index >= _sources.length || index == _sourceIndex) return;
     final previous = _controller;
+    final position = previous?.value.position;
+    if (position != null && position > Duration.zero) _pendingSeek = position;
     _controller = null;
     widget.onControllerChanged?.call(null);
     setState(() {
       _sourceIndex = index;
+      _error = null;
+      _refreshedSources = false;
+    });
+    await previous?.dispose();
+    if (mounted) await _initialize();
+  }
+
+  /// 切换播放清晰度：`index < 0` 回到自动选源。
+  Future<void> _selectQuality(int index) async {
+    if (index == _qualityIndex) return;
+    final previous = _controller;
+    final position = previous?.value.position;
+    if (position != null && position > Duration.zero) _pendingSeek = position;
+    _controller = null;
+    widget.onControllerChanged?.call(null);
+    setState(() {
+      _qualityIndex = index;
+      _applySources();
       _error = null;
       _refreshedSources = false;
     });
@@ -600,6 +649,65 @@ class _VideoSurfaceState extends State<VideoSurface> {
                       ],
                     ),
                   ),
+                  if (_qualityOptions.length > 1) ...[
+                    const Divider(height: 1),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.hd_rounded),
+                              const SizedBox(width: 12),
+                              const Expanded(child: Text('清晰度')),
+                              Text(
+                                _qualityIndex < 0
+                                    ? '自动'
+                                    : _qualityOptions[_qualityIndex].label,
+                                style: Theme.of(sheetContext)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(
+                                      color: Theme.of(sheetContext)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              ChoiceChip(
+                                key: const ValueKey('player_quality_auto'),
+                                label: const Text('自动'),
+                                selected: _qualityIndex < 0,
+                                onSelected: (_) {
+                                  Navigator.pop(sheetContext);
+                                  unawaited(_selectQuality(-1));
+                                },
+                              ),
+                              for (var i = 0; i < _qualityOptions.length; i++)
+                                ChoiceChip(
+                                  key: ValueKey(
+                                    'player_quality_${_qualityOptions[i].label}',
+                                  ),
+                                  label: Text(_qualityOptions[i].label),
+                                  selected: _qualityIndex == i,
+                                  onSelected: (_) {
+                                    Navigator.pop(sheetContext);
+                                    unawaited(_selectQuality(i));
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (_sources.length > 1) ...[
                     const Divider(height: 1),
                     ListTile(

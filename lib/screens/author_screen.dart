@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
+import '../services/post_media_saver.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -20,9 +23,12 @@ Future<void> showAuthorScreen(BuildContext context, VideoAuthor author) {
 }
 
 class AuthorScreen extends StatefulWidget {
-  const AuthorScreen({super.key, required this.author});
+  const AuthorScreen({super.key, required this.author, this.saveMedia});
 
   final VideoAuthor author;
+
+  /// 批量保存单条作品的实现；默认写入本机下载目录，测试可注入替身。
+  final Future<int> Function(VideoPost post)? saveMedia;
 
   @override
   State<AuthorScreen> createState() => _AuthorScreenState();
@@ -117,6 +123,12 @@ class _AuthorScreenState extends State<AuthorScreen> {
       appBar: AppBar(
         title: Text(_author.nickname),
         actions: [
+          IconButton(
+            key: const ValueKey('author_batch_download'),
+            onPressed: _posts.isEmpty ? null : () => _batchDownload(context),
+            icon: const Icon(Icons.download_for_offline_outlined),
+            tooltip: '批量保存作品',
+          ),
           IconButton(
             onPressed: _author.webUrl.isEmpty
                 ? null
@@ -221,6 +233,89 @@ class _AuthorScreenState extends State<AuthorScreen> {
     if (!ok && context.mounted) {
       showAppSnackBar(context, controller.interactionError ?? '关注失败，请稍后重试');
     }
+  }
+
+  /// 批量保存当前已加载的作品：视频取最高清晰度，图文逐张保存。
+  Future<void> _batchDownload(BuildContext context) async {
+    final posts = _posts
+        .where((post) => post.hasPlayableMedia)
+        .toList(growable: false);
+    if (posts.isEmpty) {
+      showAppSnackBar(context, '当前没有可保存的作品');
+      return;
+    }
+    if (!supportsBatchDownload) {
+      showAppSnackBar(context, 'Web 端暂不支持批量保存，请在单条作品里逐个保存');
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('批量保存作品'),
+        content: Text(
+          '将把当前已加载的 ${posts.length} 条作品保存到本机的「抖抖」目录，'
+          '视频按最高清晰度保存，图文保存全部图片。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('author_batch_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('开始保存'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final progress = ValueNotifier<String>('准备中…');
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('正在批量保存'),
+          content: ValueListenableBuilder<String>(
+            valueListenable: progress,
+            builder: (context, value, _) => Row(
+              children: [
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 14),
+                Expanded(child: Text(value)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final saver = widget.saveMedia ?? savePostMedia;
+    var saved = 0;
+    var failed = 0;
+    for (var i = 0; i < posts.length; i++) {
+      final post = posts[i];
+      progress.value = '正在保存 ${i + 1} / ${posts.length} 条作品…';
+      try {
+        await saver(post);
+        saved++;
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (navigator.canPop()) navigator.pop();
+    if (!context.mounted) return;
+    showAppSnackBar(
+      context,
+      failed == 0 ? '已保存 $saved 条作品到「抖抖」目录' : '已保存 $saved 条，$failed 条保存失败',
+    );
   }
 
   /// 打开与该作者已有的私信会话；抖音 Web 不能凭空新建会话，需先在抖音里发起过私信。

@@ -141,10 +141,10 @@ class DoudouHomeShell extends StatelessWidget {
                     destinations: [
                       for (var i = 0; i < _titles.length; i++)
                         NavigationRailDestination(
-                          icon: _railIcon(i, controller.unreadMessages),
+                          icon: _railIcon(i, controller.unreadTotal),
                           selectedIcon: _railIcon(
                             i,
-                            controller.unreadMessages,
+                            controller.unreadTotal,
                             selected: true,
                           ),
                           label: Text(_titles[i]),
@@ -242,13 +242,13 @@ class _BottomNavigation extends StatelessWidget {
           ),
           NavigationDestination(
             icon: Badge.count(
-              count: controller.unreadMessages,
-              isLabelVisible: controller.unreadMessages > 0,
+              count: controller.unreadTotal,
+              isLabelVisible: controller.unreadTotal > 0,
               child: const Icon(Icons.chat_bubble_outline_rounded),
             ),
             selectedIcon: Badge.count(
-              count: controller.unreadMessages,
-              isLabelVisible: controller.unreadMessages > 0,
+              count: controller.unreadTotal,
+              isLabelVisible: controller.unreadTotal > 0,
               child: const Icon(Icons.chat_bubble_rounded),
             ),
             label: '消息',
