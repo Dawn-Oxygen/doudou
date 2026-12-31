@@ -895,6 +895,22 @@ class _SettingsDetailState extends State<_SettingsDetail> {
   List<Widget> _layoutItems(AppController controller) {
     final preferences = controller.preferences;
     return [
+      _SettingSelectItem<HomeLayout>(
+        key: const ValueKey('settings_home_layout'),
+        icon: Icons.dashboard_rounded,
+        title: '首页布局',
+        currentLabel: preferences.homeLayout.label,
+        note: '全屏滑动为上下整屏切换；双栏瀑布流按封面比例两列排布，适合快速浏览。首页顶栏也可一键切换。',
+        value: preferences.homeLayout,
+        options: [
+          for (final layout in HomeLayout.values)
+            _SettingOption(value: layout, id: layout.name, label: layout.label),
+        ],
+        optionKeyPrefix: 'settings_home_layout',
+        onSelected: (layout) => controller.updatePreferences(
+          controller.preferences.copyWith(homeLayout: layout),
+        ),
+      ),
       _SettingSelectItem<StartupPage>(
         key: const ValueKey('settings_startup'),
         icon: Icons.start_rounded,

@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'app_routes.dart';
+import 'models/app_preferences.dart';
 import 'screens/home_screen.dart';
 import 'screens/live_screen.dart';
 import 'screens/messages_screen.dart';
@@ -93,7 +94,9 @@ class DoudouHomeShell extends StatelessWidget {
     final controller = AppScope.of(context);
     final index = controller.navigationIndex;
     final isHome = index == 0;
-    final immersive = isHome && controller.preferences.immersiveMode;
+    final feedLayout = controller.preferences.homeLayout == HomeLayout.feed;
+    final immersive =
+        isHome && controller.preferences.immersiveMode && feedLayout;
     final body = IndexedStack(
       index: index,
       children: const [HomeScreen(), MessagesScreen(), ProfileScreen()],
@@ -106,7 +109,7 @@ class DoudouHomeShell extends StatelessWidget {
             immersive ||
             (isHome &&
                 (controller.videoLandscape ||
-                    isCompactLandscape(constraints.biggest)));
+                    (feedLayout && isCompactLandscape(constraints.biggest))));
         if (!wide) {
           return Scaffold(
             backgroundColor: isHome ? AppTheme.mediaSurface : null,
@@ -214,14 +217,17 @@ class _BottomNavigation extends StatelessWidget {
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
     final isHome = index == 0;
-    final theme = isHome
+    // 只有首页全屏视频流是深色底；双栏瀑布流跟随当前主题的浅色表面。
+    final darkHome =
+        isHome && controller.preferences.homeLayout == HomeLayout.feed;
+    final theme = darkHome
         ? AppTheme.dark(seedColor: controller.themeSeedColor)
         : Theme.of(context);
     return Theme(
       data: theme.copyWith(
         navigationBarTheme: theme.navigationBarTheme.copyWith(
           height: 80,
-          backgroundColor: isHome
+          backgroundColor: darkHome
               ? AppTheme.darkSurface
               : theme.colorScheme.surfaceContainer,
           surfaceTintColor: AppTheme.transparent,

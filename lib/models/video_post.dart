@@ -151,6 +151,8 @@ class VideoPost {
     this.liked = false,
     this.saved = false,
     this.awemeType = 0,
+    this.coverWidth = 0,
+    this.coverHeight = 0,
   });
 
   final String id;
@@ -189,6 +191,18 @@ class VideoPost {
   ///
   /// 收藏接口要求传作品真实类型，不能把非图文作品一律写成 0。
   final int awemeType;
+
+  /// 封面 / 首图的原始像素尺寸；接口未返回时为 0。
+  final int coverWidth;
+  final int coverHeight;
+
+  /// 封面宽高比（宽 / 高），用于双栏瀑布流按比例预先确定卡片高度。
+  double get coverAspectRatio {
+    if (coverWidth > 0 && coverHeight > 0) {
+      return (coverWidth / coverHeight).clamp(0.56, 1.4).toDouble();
+    }
+    return 0.75;
+  }
 
   bool get isImagePost =>
       kind == 'images' || (videoUrl.isEmpty && images.isNotEmpty);
@@ -232,6 +246,16 @@ class VideoPost {
     }
     final playUrls = _playUrls(video);
     final videoSources = _videoSources(video);
+    var coverWidth = _int(video['width']);
+    var coverHeight = _int(video['height']);
+    final rawImages = json['images'] is List
+        ? json['images'] as List
+        : const [];
+    if ((coverWidth <= 0 || coverHeight <= 0) && rawImages.isNotEmpty) {
+      final first = _map(rawImages.first);
+      coverWidth = _int(first['width']);
+      coverHeight = _int(first['height']);
+    }
     return VideoPost(
       id: id,
       description: _text(json['desc'] ?? json['description']),
@@ -270,6 +294,8 @@ class VideoPost {
       liked: _int(json['user_digged']) == 1,
       saved: _int(json['collect_stat']) == 1,
       awemeType: _awemeTypeOf(json, isImage),
+      coverWidth: coverWidth,
+      coverHeight: coverHeight,
     );
   }
 
@@ -314,6 +340,8 @@ class VideoPost {
     'hashtags': hashtags.map((tag) => tag.toJson()).toList(growable: false),
     'location': location,
     'awemeType': awemeType,
+    'coverWidth': coverWidth,
+    'coverHeight': coverHeight,
   };
 
   factory VideoPost.fromSnapshot(Map<String, dynamic> json) {
@@ -364,6 +392,8 @@ class VideoPost {
           .toList(growable: false),
       location: _text(json['location']),
       awemeType: _int(json['awemeType']),
+      coverWidth: _int(json['coverWidth']),
+      coverHeight: _int(json['coverHeight']),
     );
   }
 }

@@ -244,4 +244,24 @@ void main() {
       expect(value.color, AppColor.blue);
     });
   });
+
+  group('首页布局', () {
+    test('默认全屏滑动，可持久化为双栏瀑布流，未知值回退默认', () {
+      expect(const AppPreferences().homeLayout, HomeLayout.feed);
+      const waterfall = AppPreferences(homeLayout: HomeLayout.waterfall);
+      expect(waterfall.toJson()['home_layout'], 'waterfall');
+      expect(
+        AppPreferences.fromJson(waterfall.toJson()).homeLayout,
+        HomeLayout.waterfall,
+      );
+      expect(
+        AppPreferences.fromJson(const {'home_layout': 'unknown'}).homeLayout,
+        HomeLayout.feed,
+      );
+      expect(
+        waterfall.copyWith(homeLayout: HomeLayout.feed).homeLayout,
+        HomeLayout.feed,
+      );
+    });
+  });
 }

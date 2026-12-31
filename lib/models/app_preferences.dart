@@ -58,6 +58,16 @@ enum VideoFit {
   }
 }
 
+/// 首页视频流布局。
+enum HomeLayout {
+  feed('全屏滑动'),
+  waterfall('双栏瀑布流');
+
+  const HomeLayout(this.label);
+
+  final String label;
+}
+
 /// 视频弹幕字号档位。
 enum DanmakuScale {
   small('小', 12),
@@ -122,6 +132,7 @@ class AppPreferences {
     this.listenMode = false,
     this.danmakuScale = DanmakuScale.medium,
     this.danmakuOpacity = DanmakuOpacity.clear,
+    this.homeLayout = HomeLayout.feed,
   });
 
   static const textScales = [0.9, 1.0, 1.15, 1.3];
@@ -158,6 +169,9 @@ class AppPreferences {
   final DanmakuScale danmakuScale;
   final DanmakuOpacity danmakuOpacity;
 
+  /// 首页布局：全屏滑动或双栏瀑布流。
+  final HomeLayout homeLayout;
+
   AppPreferences copyWith({
     AppColor? color,
     double? textScale,
@@ -177,6 +191,7 @@ class AppPreferences {
     bool? listenMode,
     DanmakuScale? danmakuScale,
     DanmakuOpacity? danmakuOpacity,
+    HomeLayout? homeLayout,
   }) => AppPreferences(
     color: color ?? this.color,
     textScale: textScale ?? this.textScale,
@@ -196,6 +211,7 @@ class AppPreferences {
     listenMode: listenMode ?? this.listenMode,
     danmakuScale: danmakuScale ?? this.danmakuScale,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
+    homeLayout: homeLayout ?? this.homeLayout,
   );
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -257,6 +273,10 @@ class AppPreferences {
         (value) => value.name == json['danmaku_opacity'],
         orElse: () => DanmakuOpacity.clear,
       ),
+      homeLayout: HomeLayout.values.firstWhere(
+        (value) => value.name == json['home_layout'],
+        orElse: () => HomeLayout.feed,
+      ),
     );
   }
 
@@ -279,5 +299,6 @@ class AppPreferences {
     'listen_mode': listenMode,
     'danmaku_scale': danmakuScale.name,
     'danmaku_opacity': danmakuOpacity.name,
+    'home_layout': homeLayout.name,
   };
 }

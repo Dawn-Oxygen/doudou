@@ -12,6 +12,7 @@ import 'package:doudou/widgets/danmaku_overlay.dart';
 import 'package:doudou/widgets/post_feed_page.dart';
 import 'package:doudou/widgets/video_surface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -70,6 +71,21 @@ class _FakeVideoPlayerPlatform extends platform_interface.VideoPlayerPlatform {
         eventType: platform_interface.VideoEventType.initialized,
         duration: _post.duration,
         size: videoSize,
+      ),
+    );
+  }
+
+  void emit(int id, platform_interface.VideoEvent event) {
+    streams[id]?.add(event);
+  }
+
+  void emitBuffering(int id, bool buffering) {
+    emit(
+      id,
+      platform_interface.VideoEvent(
+        eventType: buffering
+            ? platform_interface.VideoEventType.bufferingStart
+            : platform_interface.VideoEventType.bufferingEnd,
       ),
     );
   }
@@ -1356,6 +1372,90 @@ void main() {
       );
       expect(updated.fontSize, DanmakuScale.small.fontSize);
       expect(updated.opacity, DanmakuOpacity.light.value);
+      expect(tester.takeException(), isNull);
+    });
+    _surfaceTest('缓冲时显示加载指示器，缓冲结束后隐藏', (tester) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      expect(player.value.isPlaying, isTrue);
+      platform.emitBuffering(player.playerId, true);
+      await tester.pump();
+      await tester.pump();
+      expect(player.value.isBuffering, isTrue);
+      expect(find.byKey(const ValueKey('player_buffering')), findsOneWidget);
+      platform.emitBuffering(player.playerId, false);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('player_buffering')), findsNothing);
+      expect(player.value.isBuffering, isFalse);
+    });
+
+    _surfaceTest('水平拖动显示进度预览并在松手后跳转到目标位置', (tester) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      final id = player.playerId;
+      final rect = tester.getRect(_surface);
+      final gesture = await tester.startGesture(rect.center);
+      await gesture.moveBy(const Offset(80, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(160, 0));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('player_seek_preview')), findsOneWidget);
+      expect(find.textContaining('/ 02:00'), findsOneWidget);
+      expect(platform.calls.where((call) => call.$1 == 'seek'), isEmpty);
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player_seek_preview')), findsNothing);
+      final seeks = platform.calls
+          .where((call) => call.$1 == 'seek' && call.$2 == id)
+          .toList();
+      expect(seeks, hasLength(1));
+      final target = seeks.single.$3 as Duration;
+      // 屏幕宽 480，横向拖动约 240 换算为 120 秒时长的一半左右。
+      expect(target.inSeconds, inInclusiveRange(40, 75));
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('播放出错时自动切换到下一个播放地址', (tester) async {
+      await pumpSurface(tester);
+      final first = _player(tester);
+      final firstId = first.playerId;
+      platform.streams[firstId]!.addError(
+        PlatformException(code: 'DECODE', message: '解码失败'),
+      );
+      await tester.pumpAndSettle();
+      expect(platform.sources, hasLength(2));
+      expect(platform.sources[1]!.uri, _post.playUrls[1]);
+      expect(platform.disposed, contains(firstId));
+      expect(find.textContaining('视频暂时无法播放'), findsNothing);
+      final second = _player(tester);
+      expect(second.playerId, isNot(firstId));
+      expect(second.value.isInitialized, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('应用切到后台自动暂停，回到前台继续播放', (tester) async {
+      await pumpSurface(tester);
+      final player = _player(tester);
+      final id = player.playerId;
+      expect(player.value.isPlaying, isTrue);
+      platform.calls.clear();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(player.value.isPlaying, isFalse);
+      expect(platform.calls.where((call) => call.$1 == 'pause'), [
+        ('pause', id, null),
+      ]);
+
+      platform.calls.clear();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(player.value.isPlaying, isTrue);
+      expect(platform.calls.where((call) => call.$1 == 'play'), [
+        ('play', id, null),
+      ]);
       expect(tester.takeException(), isNull);
     });
   });

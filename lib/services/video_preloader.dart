@@ -97,11 +97,7 @@ class VideoPreloader {
       if (sources.isEmpty) continue;
       final rawSource = sources.first;
       final url = api.playbackUrl(rawSource, viaProxy: kIsWeb);
-      final entry = _PreloadEntry(
-        post: post,
-        rawSource: rawSource,
-        url: url,
-      );
+      final entry = _PreloadEntry(post: post, rawSource: rawSource, url: url);
       _entries[post.id] = entry;
       unawaited(_prepare(entry));
     }
@@ -165,7 +161,9 @@ class VideoPreloader {
   }
 
   bool _abandoned(_PreloadEntry entry) =>
-      _disposed || entry.cancelled || !identical(_entries[entry.post.id], entry);
+      _disposed ||
+      entry.cancelled ||
+      !identical(_entries[entry.post.id], entry);
 
   void _drop(String postId) {
     final entry = _entries.remove(postId);
@@ -185,11 +183,16 @@ class VideoPreloader {
     }
   }
 
-  void dispose() {
-    if (_disposed) return;
-    _disposed = true;
+  /// 释放当前预热的全部条目（例如首页切换到双栏瀑布流时）。
+  void clear() {
     for (final postId in _entries.keys.toList(growable: false)) {
       _drop(postId);
     }
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    clear();
   }
 }

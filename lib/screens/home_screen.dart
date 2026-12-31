@@ -3,15 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../models/app_preferences.dart';
 import '../models/video_post.dart';
 import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/home_waterfall_feed.dart';
 import '../widgets/post_feed_page.dart';
 import 'live_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
+import 'video_feed_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -145,8 +148,11 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_pageController.hasClients) _pageController.jumpToPage(0);
       });
     }
-    _syncDynamicColor(controller, posts);
-    _schedulePreload(posts);
+    final waterfall = controller.preferences.homeLayout == HomeLayout.waterfall;
+    if (!waterfall) {
+      _syncDynamicColor(controller, posts);
+      _schedulePreload(posts);
+    }
     if (_followingTab &&
         controller.hasCookie &&
         !controller.followingLoaded &&
@@ -156,6 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) AppScope.of(context).loadFollowingFeed();
       });
     }
+    if (waterfall) return _buildWaterfall(context, controller, posts);
     return Scaffold(
       backgroundColor: AppTheme.mediaSurface,
       body: Stack(
@@ -192,6 +199,145 @@ class _HomeScreenState extends State<HomeScreen> {
           else
             _buildHeader(controller),
         ],
+      ),
+    );
+  }
+
+  /// 双栏瀑布流首页：浅色表面背景 + 顶部栏 + 两列瀑布流卡片。
+  Widget _buildWaterfall(
+    BuildContext context,
+    AppController controller,
+    List<VideoPost> posts,
+  ) {
+    // 双栏模式不接管预加载控制器，切过来时释放之前预热的播放器。
+    _preloader?.clear();
+    final theme = Theme.of(context);
+    final title = _followingTab ? '关注' : '推荐';
+    Future<void> refresh() async {
+      if (_followingTab) {
+        await controller.loadFollowingFeed(force: true);
+      } else {
+        await controller.loadFeed(force: true);
+      }
+    }
+
+    void loadMore() {
+      if (_followingTab) {
+        if (controller.hasCookie) unawaited(controller.loadMoreFollowing());
+      } else if (!controller.loadingMoreFeed && !controller.loadingFeed) {
+        unawaited(controller.loadMoreFeed());
+      }
+    }
+
+    final Widget body;
+    if (posts.isEmpty) {
+      body = _waterfallEmptyState(controller);
+    } else {
+      body = HomeWaterfallFeed(
+        posts: posts,
+        onRefresh: refresh,
+        onLoadMore: loadMore,
+        onOpen: (index) => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => VideoFeedScreen(
+              posts: posts,
+              initialIndex: index,
+              title: title,
+            ),
+          ),
+        ),
+      );
+    }
+    return Scaffold(
+      backgroundColor: theme.colorScheme.surface,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _headerBar(controller, overlay: false),
+            Expanded(child: body),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _waterfallEmptyState(AppController controller) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    if (_followingTab) {
+      if (!controller.hasCookie) {
+        return _followingLoginState(controller, dark: false);
+      }
+      if (controller.loadingFollowing ||
+          (!controller.followingLoaded && controller.followingError == null)) {
+        return const _HomeLoading(label: '正在读取关注视频流…', dark: false);
+      }
+      final error = controller.followingError;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.people_outline_rounded,
+                size: 56,
+                color: colors.onSurfaceVariant,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                error ?? '关注的创作者还没有新作品',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  onPressed: () => controller.loadFollowingFeed(force: true),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('重新加载关注流'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    if (controller.loadingFeed) {
+      return const _HomeLoading(label: '正在连接抖音…', dark: false);
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 56,
+              color: colors.onSurfaceVariant,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              controller.feedError ?? '还没有推荐内容',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.tonalIcon(
+              onPressed: () => controller.loadFeed(force: true),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('重新加载推荐'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -245,24 +391,31 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _followingLoginState(AppController controller) {
+  Widget _followingLoginState(AppController controller, {bool dark = true}) {
+    final colors = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.people_outline_rounded,
-              color: AppTheme.onOverlayDisabled,
+              color: dark
+                  ? AppTheme.onOverlayDisabled
+                  : colors.onSurfaceVariant,
               size: 56,
             ),
             const SizedBox(height: 16),
             Text(
               '关注视频流需要登录 Cookie\n登录后可直接读取你关注创作者的最新作品',
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: AppTheme.onOverlayVariant, height: 1.5),
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: dark
+                    ? AppTheme.onOverlayVariant
+                    : colors.onSurfaceVariant,
+                height: 1.5,
+              ),
             ),
             const SizedBox(height: 18),
             FilledButton.tonalIcon(
@@ -382,11 +535,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildHeader(AppController controller) {
-    // 首页盖在视频黑底上，始终用深色方案的强调色，保证胶囊选中态可读。
-    final accent = AppTheme.colorScheme(
-      controller.themeSeedColor,
-      Brightness.dark,
-    );
     return Positioned(
       top: 0,
       left: 0,
@@ -401,92 +549,135 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         child: SafeArea(
           bottom: false,
-          child: Column(
-            children: [
-              SizedBox(
-                height: 54,
-                width: double.infinity,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Positioned(
-                      left: 8,
-                      child: IconButton.filledTonal(
-                        onPressed: () => showSettingsScreen(context),
-                        tooltip: '接口设置',
-                        style: IconButton.styleFrom(
-                          backgroundColor: AppTheme.overlaySurface,
-                          foregroundColor: AppTheme.onOverlay,
-                        ),
-                        icon: const Icon(Icons.tune_rounded),
-                      ),
+          child: _headerBar(controller, overlay: true),
+        ),
+      ),
+    );
+  }
+
+  /// 顶栏内容：全屏流叠在视频上（深色胶囊），双栏瀑布流放在浅色表面顶部。
+  Widget _headerBar(AppController controller, {required bool overlay}) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    // 全屏流盖在视频黑底上，始终用深色方案强调色；瀑布流跟随当前主题。
+    final accent = overlay
+        ? AppTheme.colorScheme(controller.themeSeedColor, Brightness.dark)
+        : colors;
+    final pillColor = overlay
+        ? AppTheme.overlaySurface
+        : colors.surfaceContainerHigh;
+    final iconColor = overlay ? AppTheme.onOverlay : colors.onSurfaceVariant;
+    final watermark = controller.preferences.homeLayout == HomeLayout.waterfall;
+    final buttonStyle = IconButton.styleFrom(
+      backgroundColor: pillColor,
+      foregroundColor: iconColor,
+    );
+
+    Widget actionButton({
+      required VoidCallback onPressed,
+      required String tooltip,
+      required IconData icon,
+      Key? key,
+    }) => IconButton.filledTonal(
+      key: key,
+      onPressed: onPressed,
+      tooltip: tooltip,
+      style: buttonStyle,
+      icon: Icon(icon),
+    );
+
+    return SizedBox(
+      height: 54,
+      width: double.infinity,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned(
+            left: 8,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                actionButton(
+                  onPressed: () => showSettingsScreen(context),
+                  tooltip: '接口设置',
+                  icon: Icons.tune_rounded,
+                ),
+                const SizedBox(width: 2),
+                actionButton(
+                  key: const ValueKey('home_layout_toggle'),
+                  onPressed: () => controller.updatePreferences(
+                    controller.preferences.copyWith(
+                      homeLayout: watermark
+                          ? HomeLayout.feed
+                          : HomeLayout.waterfall,
                     ),
-                    Listener(
-                      onPointerDown: _handleRecommendPointerDown,
-                      child: Material(
-                        color: AppTheme.overlaySurface,
-                        clipBehavior: Clip.antiAlias,
-                        shape: const StadiumBorder(
-                          side: BorderSide(color: AppTheme.overlayOutline),
-                        ),
-                        child: SegmentedButton<bool>(
-                          segments: [
-                            const ButtonSegment(value: true, label: Text('关注')),
-                            ButtonSegment(
-                              value: false,
-                              label: Text('推荐', key: _recommendTabKey),
-                            ),
-                          ],
-                          selected: {_followingTab},
-                          showSelectedIcon: false,
-                          onSelectionChanged: (selection) =>
-                              _switchTab(selection.first),
-                          style: SegmentedButton.styleFrom(
-                            backgroundColor: AppTheme.transparent,
-                            foregroundColor: AppTheme.onOverlayVariant,
-                            selectedBackgroundColor: accent.primary,
-                            selectedForegroundColor: accent.onPrimary,
-                            side: BorderSide.none,
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                            visualDensity: VisualDensity.compact,
-                            textStyle: Theme.of(context).textTheme.labelLarge,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      right: 8,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton.filledTonal(
-                            onPressed: () => showLiveScreen(context),
-                            tooltip: '直播',
-                            style: IconButton.styleFrom(
-                              backgroundColor: AppTheme.overlaySurface,
-                              foregroundColor: AppTheme.onOverlay,
-                            ),
-                            icon: const Icon(Icons.live_tv_rounded),
-                          ),
-                          const SizedBox(width: 2),
-                          IconButton.filledTonal(
-                            onPressed: () => showSearchScreen(context),
-                            tooltip: '搜索',
-                            style: IconButton.styleFrom(
-                              backgroundColor: AppTheme.overlaySurface,
-                              foregroundColor: AppTheme.onOverlay,
-                            ),
-                            icon: const Icon(Icons.search_rounded),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                  ),
+                  tooltip: watermark ? '切换到全屏滑动' : '切换到双栏瀑布流',
+                  icon: watermark
+                      ? Icons.view_stream_rounded
+                      : Icons.grid_view_rounded,
+                ),
+              ],
+            ),
+          ),
+          Listener(
+            onPointerDown: _handleRecommendPointerDown,
+            child: Material(
+              color: pillColor,
+              clipBehavior: Clip.antiAlias,
+              shape: StadiumBorder(
+                side: BorderSide(
+                  color: overlay
+                      ? AppTheme.overlayOutline
+                      : colors.outlineVariant,
                 ),
               ),
-            ],
+              child: SegmentedButton<bool>(
+                segments: [
+                  const ButtonSegment(value: true, label: Text('关注')),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('推荐', key: _recommendTabKey),
+                  ),
+                ],
+                selected: {_followingTab},
+                showSelectedIcon: false,
+                onSelectionChanged: (selection) => _switchTab(selection.first),
+                style: SegmentedButton.styleFrom(
+                  backgroundColor: AppTheme.transparent,
+                  foregroundColor: overlay
+                      ? AppTheme.onOverlayVariant
+                      : colors.onSurfaceVariant,
+                  selectedBackgroundColor: accent.primary,
+                  selectedForegroundColor: accent.onPrimary,
+                  side: BorderSide.none,
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  visualDensity: VisualDensity.compact,
+                  textStyle: theme.textTheme.labelLarge,
+                ),
+              ),
+            ),
           ),
-        ),
+          Positioned(
+            right: 8,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                actionButton(
+                  onPressed: () => showLiveScreen(context),
+                  tooltip: '直播',
+                  icon: Icons.live_tv_rounded,
+                ),
+                const SizedBox(width: 2),
+                actionButton(
+                  onPressed: () => showSearchScreen(context),
+                  tooltip: '搜索',
+                  icon: Icons.search_rounded,
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -494,16 +685,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
 /// 首页加载态：Material 3 线性进度指示器（4dp 圆角轨道 + 主题强调色）。
 class _HomeLoading extends StatelessWidget {
-  const _HomeLoading({required this.label});
+  const _HomeLoading({required this.label, this.dark = true});
 
   final String label;
 
+  /// 是否处于全屏视频的深色底上；双栏瀑布流使用主题表面色。
+  final bool dark;
+
   @override
   Widget build(BuildContext context) {
-    final scheme = AppTheme.colorScheme(
-      AppScope.of(context).themeSeedColor,
-      Brightness.dark,
-    );
+    final theme = Theme.of(context);
+    final scheme = dark
+        ? AppTheme.colorScheme(
+            AppScope.of(context).themeSeedColor,
+            Brightness.dark,
+          )
+        : theme.colorScheme;
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -515,7 +712,9 @@ class _HomeLoading extends StatelessWidget {
               child: LinearProgressIndicator(
                 minHeight: 4,
                 color: scheme.primary,
-                backgroundColor: AppTheme.onOverlay.withValues(alpha: .18),
+                backgroundColor: dark
+                    ? AppTheme.onOverlay.withValues(alpha: .18)
+                    : scheme.surfaceContainerHighest,
                 semanticsLabel: label,
               ),
             ),
@@ -523,8 +722,9 @@ class _HomeLoading extends StatelessWidget {
           const SizedBox(height: AppTheme.spaceLg),
           Text(
             label,
-            style: Theme.of(context).textTheme.bodyMedium
-                ?.copyWith(color: AppTheme.onOverlayVariant),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: dark ? AppTheme.onOverlayVariant : scheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),

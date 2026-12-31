@@ -76,4 +76,36 @@ void main() {
 
     expect(feedCalls, greaterThan(before));
   });
+
+  testWidgets('320 窄屏下顶栏按钮与分段按钮互不重叠', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 700);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pump();
+
+    final settings = tester.getRect(find.byIcon(Icons.tune_rounded));
+    final toggle = tester.getRect(find.byIcon(Icons.grid_view_rounded));
+    final segments = tester.getRect(find.byType(SegmentedButton<bool>));
+    final live = tester.getRect(find.byIcon(Icons.live_tv_rounded));
+    final search = tester.getRect(find.byIcon(Icons.search_rounded));
+    expect(toggle.left, greaterThanOrEqualTo(settings.right));
+    expect(segments.left, greaterThanOrEqualTo(toggle.right));
+    expect(segments.right, lessThanOrEqualTo(live.left));
+    expect(search.right, lessThanOrEqualTo(320));
+  });
 }

@@ -418,4 +418,54 @@ void main() {
       expect(image.collectAwemeType, 68);
     });
   });
+
+  group('封面尺寸', () {
+    test('解析视频与首图尺寸，用于瀑布流卡片比例并随快照保存', () {
+      final video = VideoPost.fromDouyin({
+        ..._videoJson(),
+        'video': {
+          ...(_videoJson()['video'] as Map<String, dynamic>),
+          'width': 1080,
+          'height': 1920,
+        },
+      });
+      expect(video.coverWidth, 1080);
+      expect(video.coverHeight, 1920);
+      expect(video.coverAspectRatio, closeTo(1080 / 1920, .001));
+      expect(video.toJson()['coverWidth'], 1080);
+      expect(video.toJson()['coverHeight'], 1920);
+      expect(VideoPost.fromSnapshot(video.toJson()).coverWidth, 1080);
+
+      final image = VideoPost.fromDouyin({
+        ..._videoJson(),
+        'aweme_type': 68,
+        'video': {'duration': 0},
+        'images': [
+          {
+            'url_list': ['https://example.com/1.jpg'],
+            'width': 1080,
+            'height': 1440,
+          },
+        ],
+      });
+      expect(image.coverWidth, 1080);
+      expect(image.coverHeight, 1440);
+      expect(image.coverAspectRatio, closeTo(.75, .001));
+
+      const fallback = VideoPost(
+        id: 'x',
+        description: '',
+        author: VideoAuthor(id: 'a', nickname: 'n', avatarUrl: ''),
+        coverUrl: '',
+        videoUrl: '',
+        webUrl: '',
+        likeCount: 0,
+        commentCount: 0,
+        shareCount: 0,
+        collectCount: 0,
+        duration: Duration.zero,
+      );
+      expect(fallback.coverAspectRatio, .75);
+    });
+  });
 }

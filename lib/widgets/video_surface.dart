@@ -42,7 +42,8 @@ class VideoSurface extends StatefulWidget {
   State<VideoSurface> createState() => _VideoSurfaceState();
 }
 
-class _VideoSurfaceState extends State<VideoSurface> {
+class _VideoSurfaceState extends State<VideoSurface>
+    with WidgetsBindingObserver {
   VideoPlayerController? _controller;
   Object? _error;
   PageController? _galleryController;
@@ -71,6 +72,13 @@ class _VideoSurfaceState extends State<VideoSurface> {
   bool _autoplayMuted = false;
   bool _autoplayHintShown = false;
 
+  /// 水平拖动快进 / 快退：起点进度与当前预览目标（毫秒）。
+  double? _seekStartMs;
+  double? _seekTargetMs;
+
+  /// 播放过程中出错时只触发一次自动换源 / 重签。
+  bool _recoveringError = false;
+
   bool get _shouldLoop {
     final preferences = _preferences;
     if (preferences == null) return false;
@@ -78,8 +86,14 @@ class _VideoSurfaceState extends State<VideoSurface> {
   }
 
   void _onControllerUpdate() {
-    final value = _controller?.value;
-    if (value == null || !value.isInitialized) return;
+    final controller = _controller;
+    final value = controller?.value;
+    if (value == null) return;
+    if (value.hasError && !_recoveringError && _error == null) {
+      _recoveringError = true;
+      scheduleMicrotask(() => _recoverFromError(controller!));
+    }
+    if (!value.isInitialized) return;
     if (!widget.active || !(_preferences?.autoPlayNext ?? false)) {
       _completionNotified = false;
       return;
@@ -108,9 +122,24 @@ class _VideoSurfaceState extends State<VideoSurface> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.post.isImagePost) {
       _galleryController = PageController();
     }
+  }
+
+  /// 应用切到后台时保存进度并结束临时加速。
+  ///
+  /// 暂停 / 恢复播放由 video_player 自带的生命周期观察者负责，
+  /// 这里避免重复调用 platform 导致同一事件触发两次暂停或播放。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused &&
+        state != AppLifecycleState.hidden) {
+      return;
+    }
+    _stopBoost();
+    _saveProgress(force: true);
   }
 
   @override
@@ -192,6 +221,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
     widget.onControllerChanged?.call(controller);
     _completionNotified = false;
     _autoplayMuted = false;
+    _recoveringError = false;
     controller.addListener(_onControllerUpdate);
     try {
       if (!controller.value.isInitialized) {
@@ -246,6 +276,144 @@ class _VideoSurfaceState extends State<VideoSurface> {
       }
       if (mounted) setState(() => _error = error);
     }
+  }
+
+  /// 播放过程中出错（解码失败、地址过期等）时自动切到下一个地址；
+  /// 所有本地地址都失败后再通过作品详情接口重签一次。
+  Future<void> _recoverFromError(VideoPlayerController controller) async {
+    if (!mounted || _controller != controller) {
+      _recoveringError = false;
+      return;
+    }
+    final message = controller.value.errorDescription;
+    if (_sourceIndex + 1 < _sources.length) {
+      await _switchSource(_sourceIndex + 1);
+      _recoveringError = false;
+      return;
+    }
+    final api = _app?.api;
+    if (!_refreshedSources && api != null) {
+      _refreshedSources = true;
+      final fresh = await _refreshSources(api);
+      if (fresh && mounted) {
+        _recoveringError = false;
+        await _initialize();
+        return;
+      }
+    }
+    _recoveringError = false;
+    if (mounted) {
+      setState(() {
+        _error = message == null || message.isEmpty ? '视频播放失败' : message;
+      });
+    }
+  }
+
+  /// 水平拖动快进 / 快退：视频宽度对应整段时长，松开后一次性跳转。
+  void _handleSeekDragStart(DragStartDetails details) {
+    final controller = _controller;
+    final value = controller?.value;
+    if (controller == null || value == null || !value.isInitialized) return;
+    if (value.duration <= Duration.zero) return;
+    _stopBoost();
+    unawaited(_restoreSound(controller));
+    setState(() {
+      _seekStartMs = value.position.inMilliseconds.toDouble();
+      _seekTargetMs = _seekStartMs;
+    });
+  }
+
+  void _handleSeekDragUpdate(DragUpdateDetails details) {
+    final start = _seekStartMs;
+    final controller = _controller;
+    if (start == null || controller == null) return;
+    if (!controller.value.isInitialized) return;
+    final total = controller.value.duration.inMilliseconds;
+    if (total <= 0) return;
+    final width = context.size?.width ?? MediaQuery.sizeOf(context).width;
+    if (width <= 0) return;
+    final delta = (details.primaryDelta ?? 0) / width * total;
+    final current = _seekTargetMs ?? start;
+    setState(() {
+      _seekTargetMs = (current + delta).clamp(0.0, total.toDouble()).toDouble();
+    });
+  }
+
+  void _handleSeekDragEnd(DragEndDetails details) {
+    final start = _seekStartMs;
+    final target = _seekTargetMs;
+    final controller = _controller;
+    setState(() {
+      _seekStartMs = null;
+      _seekTargetMs = null;
+    });
+    if (start == null || target == null || controller == null) return;
+    if (!controller.value.isInitialized) return;
+    // 拖动距离过短时当作误触，不打断当前播放。
+    if ((target - start).abs() < 500) return;
+    unawaited(controller.seekTo(Duration(milliseconds: target.round())));
+  }
+
+  void _handleSeekDragCancel() {
+    if (_seekStartMs == null && _seekTargetMs == null) return;
+    setState(() {
+      _seekStartMs = null;
+      _seekTargetMs = null;
+    });
+  }
+
+  String _formatSeekTime(Duration duration) {
+    final totalSeconds = duration.inSeconds < 0 ? 0 : duration.inSeconds;
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = seconds.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
+  }
+
+  Widget _buildSeekPreview(BuildContext context) {
+    final total = _controller?.value.duration ?? Duration.zero;
+    final target = Duration(milliseconds: (_seekTargetMs ?? 0).round());
+    final start = _seekStartMs ?? 0;
+    final deltaSeconds = ((target.inMilliseconds - start) / 1000).round();
+    final forward = deltaSeconds >= 0;
+    return IgnorePointer(
+      child: Center(
+        child: Container(
+          key: const ValueKey('player_seek_preview'),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppTheme.overlayScrim,
+            borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                forward
+                    ? Icons.fast_forward_rounded
+                    : Icons.fast_rewind_rounded,
+                color: AppTheme.onOverlay,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${_formatSeekTime(target)} / ${_formatSeekTime(total)}',
+                style: Theme.of(context).textTheme.labelLarge
+                    ?.copyWith(color: AppTheme.onOverlay),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${forward ? '+' : '-'}${deltaSeconds.abs()}s',
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(color: AppTheme.onOverlayVariant),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// 拉取当前作品的弹幕。
@@ -827,6 +995,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _progressTimer?.cancel();
     _saveProgress(force: true);
     _controller
@@ -854,6 +1023,10 @@ class _VideoSurfaceState extends State<VideoSurface> {
       onLongPressStart: _handleLongPressStart,
       onLongPressEnd: (_) => _stopBoost(),
       onLongPressCancel: _stopBoost,
+      onHorizontalDragStart: _handleSeekDragStart,
+      onHorizontalDragUpdate: _handleSeekDragUpdate,
+      onHorizontalDragEnd: _handleSeekDragEnd,
+      onHorizontalDragCancel: _handleSeekDragCancel,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -914,6 +1087,28 @@ class _VideoSurfaceState extends State<VideoSurface> {
                           ),
                         ),
                       ),
+                    if (value.isInitialized &&
+                        value.isBuffering &&
+                        value.isPlaying &&
+                        _error == null)
+                      IgnorePointer(
+                        child: Center(
+                          child: Container(
+                            key: const ValueKey('player_buffering'),
+                            width: 48,
+                            height: 48,
+                            padding: const EdgeInsets.all(12),
+                            decoration: const BoxDecoration(
+                              color: AppTheme.onOverlayDisabled,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: AppTheme.onOverlay,
+                            ),
+                          ),
+                        ),
+                      ),
                     if (value.isInitialized && _danmakuEnabled)
                       Positioned.fill(
                         child: DanmakuOverlay(
@@ -967,6 +1162,7 @@ class _VideoSurfaceState extends State<VideoSurface> {
                 ),
               ),
             ),
+          if (_seekTargetMs != null) _buildSeekPreview(context),
           if (_error != null)
             Center(
               child: Padding(
