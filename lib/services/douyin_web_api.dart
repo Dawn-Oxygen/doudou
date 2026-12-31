@@ -193,6 +193,9 @@ class DouyinWebApi {
   Future<void>? _sessionTask;
   final Map<String, String> _uidCache = {};
 
+  /// 当前登录账号的数字 UID（发弹幕等写接口需要），登录后首次使用时解析并缓存。
+  String _selfUid = '';
+
   /// 服务端续期（Set-Cookie）或页面窗口同步导致登录 Cookie 更新时回调，供上层持久化。
   void Function(String cookie)? onUserCookieChanged;
 
@@ -382,6 +385,7 @@ class DouyinWebApi {
     if (_userCookies.isEmpty && _userCookieRaw.isEmpty) return;
     _userCookies.clear();
     _userCookieRaw = '';
+    _selfUid = '';
     _ticketGuard.reset();
     _resetSession();
   }
@@ -1087,6 +1091,105 @@ class DouyinWebApi {
       },
       write: true,
     );
+  }
+
+  /// 把作品标记为「不感兴趣」上报抖音（MyDouyin `MarkNotInterested`：
+  /// `/aweme/v1/web/commit/dislike/item/`，aweme_id 同时放 query 与表单，不重试）。
+  Future<void> markNotInterested(String awemeId) async {
+    _requireLogin('不感兴趣');
+    if (awemeId.isEmpty) {
+      throw const DouyinApiException('POST_MISSING', '缺少作品 ID，无法提交反馈');
+    }
+    await _post(
+      '/aweme/v1/web/commit/dislike/item/',
+      {'aweme_id': awemeId},
+      form: {'aweme_id': awemeId},
+      write: true,
+      retryWrite: false,
+    );
+  }
+
+  /// 发表视频弹幕（MyDouyin `SendDanmaku`：`/aweme/v1/web/danmaku/post_v2/`，
+  /// 参数放 query；`offset_time` 为弹幕出现的毫秒进度）。
+  Future<void> sendDanmaku(
+    String awemeId, {
+    required Duration position,
+    required String text,
+  }) async {
+    _requireLogin('发送弹幕');
+    final clean = text.trim();
+    if (clean.isEmpty) {
+      throw const DouyinApiException('DANMAKU_EMPTY', '弹幕内容不能为空');
+    }
+    if (awemeId.isEmpty) {
+      throw const DouyinApiException('POST_MISSING', '缺少作品 ID，无法发送弹幕');
+    }
+    var uid = _selfUid;
+    if (uid.isEmpty) {
+      uid = (await fetchSelfProfile()).uid;
+      _selfUid = uid;
+    }
+    if (uid.isEmpty) {
+      throw const DouyinApiException('DANMAKU_NO_UID', '没有获取到账号 UID，暂时无法发送弹幕');
+    }
+    await _post('/aweme/v1/web/danmaku/post_v2/', {
+      'item_id': awemeId,
+      'offset_time': '${position.inMilliseconds}',
+      'text': clean,
+      'user_id': uid,
+      'enter_from': 'video_detail',
+      'previous_page': 'video_detail',
+    }, write: true);
+  }
+
+  /// 在抖音云端新建收藏夹（MyDouyin `CreateCollectFolder`：
+  /// `/aweme/v1/web/collects/maintain/`，action=1、secret=1 表示私密）。
+  Future<RemoteCollection> createCollectionFolder(
+    String name, {
+    bool public = false,
+  }) async {
+    _requireLogin('新建收藏夹');
+    final clean = name.trim();
+    if (clean.isEmpty) {
+      throw const DouyinApiException('COLLECT_NAME_EMPTY', '收藏夹名称不能为空');
+    }
+    final data = await _post(
+      '/aweme/v1/web/collects/maintain/',
+      {'action': '1', 'collects_name': clean, 'secret': public ? '0' : '1'},
+      write: true,
+      retryWrite: false,
+    );
+    final info = _map(data['collects_info']);
+    final created = RemoteCollection.fromDouyin({'collects_info': info});
+    if (!created.isUsable) {
+      throw const DouyinApiException('COLLECT_CREATE_FAILED', '抖音未返回新收藏夹的 ID');
+    }
+    return RemoteCollection(
+      id: created.id,
+      name: created.name == '未命名收藏夹' ? clean : created.name,
+      count: created.count,
+      coverUrl: created.coverUrl,
+    );
+  }
+
+  /// 把已收藏的作品移入指定抖音收藏夹（MyDouyin `PutInCollectFolder`：
+  /// `/aweme/v1/web/collects/video/move/`，`move_collects_list` 为当前勾选的收藏夹）。
+  Future<void> moveToCollectionFolder(
+    String awemeId,
+    RemoteCollection folder,
+  ) async {
+    _requireLogin('收藏到收藏夹');
+    if (awemeId.isEmpty || !folder.isUsable) {
+      throw const DouyinApiException('COLLECT_FOLDER_INVALID', '作品或收藏夹信息不完整');
+    }
+    await _post('/aweme/v1/web/collects/video/move/', {
+      'item_ids': awemeId,
+      'item_type': '2',
+      'to_collects_id': folder.id,
+      'collects_name': folder.name,
+      'update_collects_sort': 'true',
+      'move_collects_list': folder.id,
+    }, write: true);
   }
 
   /// 解析作者的数字 user_id；关注接口只接受 user_id，不接受 sec_uid。

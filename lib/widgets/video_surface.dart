@@ -14,6 +14,7 @@ import '../theme/app_theme.dart';
 import 'common.dart';
 import 'danmaku_overlay.dart';
 import 'image_viewer.dart';
+import 'login_sheet.dart';
 
 class VideoSurface extends StatefulWidget {
   const VideoSurface({
@@ -572,20 +573,53 @@ class _VideoSurfaceState extends State<VideoSurface> {
                     },
                   ),
                   const Divider(height: 1),
-                  SwitchListTile(
-                    key: const ValueKey('player_danmaku_switch'),
-                    secondary: const Icon(Icons.subtitles_rounded),
-                    title: const Text('弹幕'),
-                    subtitle: Text(
-                      _danmaku.isEmpty ? '该作品暂无弹幕' : '共 ${_danmaku.length} 条',
-                    ),
-                    value: _danmakuEnabled && _danmaku.isNotEmpty,
-                    onChanged: _danmaku.isEmpty
-                        ? null
-                        : (on) {
-                            setSheetState(() {});
-                            setState(() => _danmakuEnabled = on);
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 2, 12, 2),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.subtitles_rounded),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('弹幕'),
+                              Text(
+                                _danmaku.isEmpty
+                                    ? '该作品暂无弹幕'
+                                    : '共 ${_danmaku.length} 条',
+                                style: Theme.of(sheetContext)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(sheetContext)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          key: const ValueKey('player_danmaku_send'),
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            unawaited(_composeDanmaku());
                           },
+                          child: const Text('发弹幕'),
+                        ),
+                        Switch(
+                          key: const ValueKey('player_danmaku_switch'),
+                          value: _danmakuEnabled && _danmaku.isNotEmpty,
+                          onChanged: _danmaku.isEmpty
+                              ? null
+                              : (on) {
+                                  setSheetState(() {});
+                                  setState(() => _danmakuEnabled = on);
+                                },
+                        ),
+                      ],
+                    ),
                   ),
                   const Divider(height: 1),
                   SwitchListTile(
@@ -731,6 +765,59 @@ class _VideoSurfaceState extends State<VideoSurface> {
         },
       ),
     );
+  }
+
+  /// 在当前播放进度发一条弹幕；失败提示原因，成功后立刻叠加到本地弹幕列表。
+  Future<void> _composeDanmaku() async {
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      unawaited(showLoginSheet(context));
+      return;
+    }
+    final position = _controller?.value.position ?? Duration.zero;
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) =>
+          _DanmakuDialog(positionLabel: _formatDanmakuPosition(position)),
+    );
+    final clean = (text ?? '').trim();
+    if (clean.isEmpty || !mounted) return;
+    try {
+      await app.api.sendDanmaku(
+        widget.post.id,
+        position: position,
+        text: clean,
+      );
+      if (!mounted) return;
+      setState(() {
+        _danmakuLoaded = true;
+        _danmaku = [
+          ..._danmaku,
+          Danmaku(
+            id: 'local-${DateTime.now().millisecondsSinceEpoch}',
+            text: clean,
+            offsetTime: position.inMilliseconds,
+          ),
+        ];
+        _danmakuEnabled = true;
+      });
+      showAppSnackBar(context, '弹幕已发送');
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '弹幕发送失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(context, '弹幕发送失败，请稍后重试');
+    }
+  }
+
+  String _formatDanmakuPosition(Duration position) {
+    final minutes = position.inMinutes;
+    final seconds = (position.inSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
   }
 
   Future<void> _setListenMode(bool on) async {
@@ -1376,6 +1463,57 @@ class _ImageGallery extends StatelessWidget {
               ],
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _DanmakuDialog extends StatefulWidget {
+  const _DanmakuDialog({required this.positionLabel});
+
+  final String positionLabel;
+
+  @override
+  State<_DanmakuDialog> createState() => _DanmakuDialogState();
+}
+
+class _DanmakuDialogState extends State<_DanmakuDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.pop(context, _controller.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('发弹幕'),
+      content: TextField(
+        key: const ValueKey('danmaku_input'),
+        controller: _controller,
+        autofocus: true,
+        maxLength: 50,
+        textInputAction: TextInputAction.send,
+        decoration: InputDecoration(
+          hintText: '此刻在想什么…',
+          helperText: '将出现在 ${widget.positionLabel}',
+        ),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('danmaku_send'),
+          onPressed: _submit,
+          child: const Text('发送'),
+        ),
       ],
     );
   }

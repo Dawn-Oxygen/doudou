@@ -284,9 +284,9 @@ void main() {
     final message = _decode(_sentMessagePayload(sent));
     expect(message[6]!.first, 5);
     expect(utf8.decode(message[7]!.first as List<int>), 'ticket-1');
-    final content =
-        jsonDecode(utf8.decode(message[4]!.first as List<int>))
-            as Map<String, dynamic>;
+    final content = jsonDecode(
+      utf8.decode(message[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
     expect(content['aweType'], 507);
     expect(content['display_name'], '续火花');
     expect(content['width'], 100);
@@ -313,5 +313,68 @@ void main() {
     }
     expect(ext['s:client_message_id'], clientId);
     expect(ext['s:mentioned_users'], '');
+  });
+
+  test('上报会话已读走 v3/conversation/mark_read（cmd 2002，body 字段 604）', () async {
+    final captured = <http.Request>[];
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    );
+    web.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        captured.add(request);
+        // mark_read 不解析应答体，空响应也算成功。
+        return http.Response.bytes(const [], 200);
+      }),
+    );
+    final conversation = ImConversation(
+      id: '0:1:1:2',
+      shortId: BigInt.from(99),
+      type: 1,
+      lastMessage: ImMessage(
+        serverId: BigInt.one,
+        type: 7,
+        sender: BigInt.one,
+        createdMs: 1,
+        content: '',
+        index: BigInt.from(321),
+      ),
+    );
+    await im.markConversationRead(conversation);
+    final request = captured.single;
+    expect(request.url.path, '/v3/conversation/mark_read');
+    final top = _decode(request.bodyBytes);
+    expect(top[1]!.single, 2002);
+    final wrapper = _decode(top[8]!.single as List<int>);
+    final body = _decode(wrapper[604]!.single as List<int>);
+    expect(utf8.decode(body[1]!.single as List<int>), '0:1:1:2');
+    expect(body[2]!.single, 99);
+    expect(body[3]!.single, 1);
+    expect(body[4]!.single, 321);
+    expect(body[5]!.single, 0);
+  });
+
+  test('上报会话已读：没有会话 ID 或消息序号时静默跳过', () async {
+    final captured = <http.Request>[];
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    );
+    web.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        captured.add(request);
+        return http.Response.bytes(const [], 200);
+      }),
+    );
+    await im.markConversationRead(
+      ImConversation(id: '', shortId: BigInt.one, type: 1),
+    );
+    await im.markConversationRead(
+      ImConversation(id: 'c', shortId: BigInt.one, type: 1),
+    );
+    expect(captured, isEmpty);
   });
 }

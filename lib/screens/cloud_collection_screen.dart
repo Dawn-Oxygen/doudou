@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/remote_collection.dart';
+import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -138,6 +139,67 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
     }
   }
 
+  Future<void> _createFolder() async {
+    var name = '';
+    var isPublic = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('新建收藏夹'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const ValueKey('cloud_folder_name'),
+                autofocus: true,
+                maxLength: 30,
+                decoration: const InputDecoration(hintText: '收藏夹名称'),
+                onChanged: (value) => name = value,
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('公开收藏夹'),
+                subtitle: const Text('关闭时仅自己可见'),
+                value: isPublic,
+                onChanged: (value) => setDialogState(() => isPublic = value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('cloud_folder_confirm'),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('创建'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final clean = name.trim();
+    if (ok != true || clean.isEmpty || !mounted) return;
+    try {
+      final folder = await AppScope.of(context).api
+          .createCollectionFolder(clean, public: isPublic);
+      if (!mounted) return;
+      showAppSnackBar(context, '已新建收藏夹「${folder.name}」');
+      await _load();
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '新建收藏夹失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(context, '新建收藏夹失败，请稍后重试');
+    }
+  }
+
   void _openFolder(RemoteCollection folder) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -158,6 +220,14 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text('抖音收藏夹${_folders.isEmpty ? '' : ' · ${_folders.length}'}'),
+        actions: [
+          IconButton(
+            key: const ValueKey('cloud_folder_new'),
+            onPressed: _createFolder,
+            icon: const Icon(Icons.create_new_folder_outlined),
+            tooltip: '新建收藏夹',
+          ),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: _load,
@@ -224,7 +294,9 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
                       child: Row(
                         children: [
                           ClipRRect(
-                            borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+                            borderRadius: BorderRadius.circular(
+                              AppTheme.radiusMedium,
+                            ),
                             child: SizedBox(
                               width: 64,
                               height: 64,

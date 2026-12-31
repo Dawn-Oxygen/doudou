@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
 import '../app_routes.dart';
+import '../models/remote_collection.dart';
 import '../models/video_post.dart';
 import '../screens/author_screen.dart';
 import '../screens/music_screen.dart';
@@ -647,11 +648,21 @@ class _PostActions extends StatelessWidget {
                   _downloadMedia(context);
                 },
               ),
+              ListTile(
+                key: const ValueKey('post_more_collect_folder'),
+                leading: const Icon(Icons.folder_special_outlined),
+                title: const Text('收藏到收藏夹'),
+                subtitle: const Text('选择抖音云端收藏夹保存这条作品'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(_collectToFolder(context));
+                },
+              ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.visibility_off_outlined),
                 title: const Text('不感兴趣'),
-                subtitle: const Text('从推荐流移除这条作品'),
+                subtitle: const Text('从推荐流移除并告诉抖音减少此类推荐'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   _hide(context, author: false);
@@ -680,6 +691,36 @@ class _PostActions extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 选择抖音云端收藏夹并保存当前作品（未收藏时先收藏再移入）。
+  Future<void> _collectToFolder(BuildContext context) async {
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      unawaited(showLoginSheet(context));
+      return;
+    }
+    final folder = await showModalBottomSheet<RemoteCollection>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => const _CollectionFolderPicker(),
+    );
+    if (folder == null || !context.mounted) return;
+    try {
+      await app.saveToCollectionFolder(post, folder);
+      if (!context.mounted) return;
+      showAppSnackBar(context, '已收藏到「${folder.name}」');
+    } on DouyinApiException catch (error) {
+      if (!context.mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '收藏到收藏夹失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      showAppSnackBar(context, '收藏到收藏夹失败，请稍后重试');
+    }
   }
 
   Future<void> _downloadMedia(BuildContext context) async {
@@ -992,6 +1033,242 @@ class _ActionButton extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 收藏夹选择弹层：列出抖音云端收藏夹，支持在弹层内直接新建。
+class _CollectionFolderPicker extends StatefulWidget {
+  const _CollectionFolderPicker();
+
+  @override
+  State<_CollectionFolderPicker> createState() =>
+      _CollectionFolderPickerState();
+}
+
+class _CollectionFolderPickerState extends State<_CollectionFolderPicker> {
+  List<RemoteCollection>? _folders;
+  String? _error;
+  bool _creating = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_folders == null && _error == null) _load();
+  }
+
+  Future<void> _load() async {
+    final api = AppScope.of(context).api;
+    setState(() {
+      _folders = null;
+      _error = null;
+    });
+    try {
+      final all = <RemoteCollection>[];
+      final seen = <String>{};
+      String? cursor;
+      for (var page = 0; page < 5; page++) {
+        final result = await api.fetchCollectionFolders(cursor: cursor);
+        for (final item in result.items) {
+          if (item.isUsable && seen.add(item.id)) all.add(item);
+        }
+        cursor = result.cursor;
+        if (!result.hasMore || cursor == null || cursor.isEmpty) break;
+      }
+      if (!mounted) return;
+      setState(() => _folders = all);
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _error = error.message.isEmpty ? '收藏夹加载失败' : error.message,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _error = '收藏夹加载失败，请稍后重试');
+    }
+  }
+
+  Future<void> _create() async {
+    final result = await showDialog<(String, bool)>(
+      context: context,
+      builder: (_) => const _CreateFolderDialog(),
+    );
+    if (result == null || !mounted) return;
+    final (name, isPublic) = result;
+    setState(() => _creating = true);
+    try {
+      final folder = await AppScope.of(context).api
+          .createCollectionFolder(name, public: isPublic);
+      if (mounted) Navigator.pop(context, folder);
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _creating = false);
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '新建收藏夹失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _creating = false);
+      showAppSnackBar(context, '新建收藏夹失败，请稍后重试');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final maxHeight = MediaQuery.sizeOf(context).height * .6;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('选择收藏夹', style: theme.textTheme.titleMedium),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('collect_folder_new'),
+                    onPressed: _creating ? null : _create,
+                    icon: const Icon(
+                      Icons.create_new_folder_outlined,
+                      size: 18,
+                    ),
+                    label: const Text('新建'),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(child: _buildBody(theme)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(ThemeData theme) {
+    final folders = _folders;
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
+            TextButton(onPressed: _load, child: const Text('重试')),
+          ],
+        ),
+      );
+    }
+    if (folders == null) {
+      return const Padding(
+        padding: EdgeInsets.all(28),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (folders.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(24, 12, 24, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '账号还没有自定义收藏夹，点右上角「新建」创建一个。',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return ListView.separated(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      itemCount: folders.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 4),
+      itemBuilder: (context, index) {
+        final folder = folders[index];
+        return ListTile(
+          key: ValueKey('collect_folder_${folder.id}'),
+          leading: const Icon(Icons.folder_outlined),
+          title: Text(folder.name),
+          subtitle: Text('${folder.count} 个作品'),
+          onTap: _creating ? null : () => Navigator.pop(context, folder),
+        );
+      },
+    );
+  }
+}
+
+class _CreateFolderDialog extends StatefulWidget {
+  const _CreateFolderDialog();
+
+  @override
+  State<_CreateFolderDialog> createState() => _CreateFolderDialogState();
+}
+
+class _CreateFolderDialogState extends State<_CreateFolderDialog> {
+  final _controller = TextEditingController();
+  bool _public = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请输入收藏夹名称');
+      return;
+    }
+    Navigator.pop(context, (name, _public));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('新建收藏夹'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const ValueKey('collect_folder_name'),
+            controller: _controller,
+            autofocus: true,
+            maxLength: 30,
+            decoration: InputDecoration(hintText: '收藏夹名称', errorText: _error),
+            onSubmitted: (_) => _submit(),
+          ),
+          SwitchListTile(
+            key: const ValueKey('collect_folder_public'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('公开收藏夹'),
+            subtitle: const Text('关闭时仅自己可见'),
+            value: _public,
+            onChanged: (value) => setState(() => _public = value),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('collect_folder_confirm'),
+          onPressed: _submit,
+          child: const Text('创建'),
+        ),
+      ],
     );
   }
 }

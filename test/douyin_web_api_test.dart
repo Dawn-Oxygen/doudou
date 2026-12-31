@@ -1407,6 +1407,138 @@ void main() {
     );
   });
 
+  test('视频弹幕发送走 danmaku/post_v2：参数放 query，uid 缓存后复用', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/user/profile/self/') {
+        return _json({
+          'status_code': 0,
+          'user': {
+            'sec_uid': 'MS4wLjABAAAA-self',
+            'uid': '12345',
+            'nickname': '我自己',
+          },
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/danmaku/post_v2/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.sendDanmaku(
+      'aweme-1',
+      position: const Duration(seconds: 12, milliseconds: 500),
+      text: ' 好看 ',
+    );
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/danmaku/post_v2/',
+    );
+    expect(request.method, 'POST');
+    expect(request.url.host, 'www-hj.douyin.com');
+    expect(request.body, isEmpty);
+    expect(request.url.queryParameters['item_id'], 'aweme-1');
+    expect(request.url.queryParameters['offset_time'], '12500');
+    expect(request.url.queryParameters['text'], '好看');
+    expect(request.url.queryParameters['user_id'], '12345');
+    expect(request.url.queryParameters['enter_from'], 'video_detail');
+    expect(request.url.queryParameters['previous_page'], 'video_detail');
+    expect(request.url.queryParameters['a_bogus'], isNotEmpty);
+
+    // 第二次发送复用已解析的 uid，不再请求账号资料。
+    await api.sendDanmaku('aweme-1', position: Duration.zero, text: '再来一条');
+    expect(
+      captured.where(
+        (request) => request.url.path == '/aweme/v1/web/user/profile/self/',
+      ),
+      hasLength(1),
+    );
+  });
+
+  test('不感兴趣上报走 commit/dislike/item，aweme_id 同时在 query 与表单', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/commit/dislike/item/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.markNotInterested('aweme-9');
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/commit/dislike/item/',
+    );
+    expect(request.method, 'POST');
+    expect(request.url.host, 'www-hj.douyin.com');
+    expect(request.url.queryParameters['aweme_id'], 'aweme-9');
+    expect(Uri.splitQueryString(request.body), {'aweme_id': 'aweme-9'});
+    expect(request.url.queryParameters['a_bogus'], isNotEmpty);
+  });
+
+  test('新建收藏夹与移入收藏夹走 collects/maintain 与 collects/video/move', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/collects/maintain/') {
+        return _json({
+          'status_code': 0,
+          'collects_info': {
+            'collects_id_str': '3',
+            'collects_name': '海边',
+            'total_number': 0,
+          },
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/collects/video/move/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final folder = await api.createCollectionFolder('海边');
+    expect(folder.id, '3');
+    expect(folder.name, '海边');
+    final createRequest = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/collects/maintain/',
+    );
+    expect(createRequest.url.host, 'www-hj.douyin.com');
+    expect(createRequest.url.queryParameters['action'], '1');
+    expect(createRequest.url.queryParameters['collects_name'], '海边');
+    expect(createRequest.url.queryParameters['secret'], '1');
+    expect(createRequest.body, isEmpty);
+
+    await api.moveToCollectionFolder('71', folder);
+    final moveRequest = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/collects/video/move/',
+    );
+    expect(moveRequest.url.queryParameters['item_ids'], '71');
+    expect(moveRequest.url.queryParameters['item_type'], '2');
+    expect(moveRequest.url.queryParameters['to_collects_id'], '3');
+    expect(moveRequest.url.queryParameters['collects_name'], '海边');
+    expect(moveRequest.url.queryParameters['update_collects_sort'], 'true');
+    expect(moveRequest.url.queryParameters['move_collects_list'], '3');
+  });
+
   test('批量读取私信联系人备注', () async {
     final captured = <http.Request>[];
     final client = MockClient((request) async {

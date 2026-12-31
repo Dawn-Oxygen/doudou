@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:doudou/app_routes.dart';
 import 'package:doudou/models/app_preferences.dart';
+import 'package:doudou/models/remote_collection.dart';
 import 'package:doudou/models/video_post.dart';
 import 'package:doudou/screens/author_screen.dart';
 import 'package:doudou/screens/search_screen.dart';
@@ -54,6 +55,48 @@ class _WriteApi extends DouyinWebApi {
     if (failLike) {
       throw const DouyinApiException('HTTP_403', '抖音拒绝了本次点赞测试');
     }
+  }
+}
+
+class _FolderApi extends DouyinWebApi {
+  _FolderApi()
+    : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  final moves = <(String, String)>[];
+  var saves = 0;
+
+  @override
+  Future<VideoPage> fetchFeed({int count = 12}) async =>
+      const VideoPage(items: [], cursor: null, hasMore: false);
+
+  @override
+  Future<RemoteCollectionPage> fetchCollectionFolders({
+    String? cursor,
+    int count = 20,
+  }) async => const RemoteCollectionPage(
+    items: [
+      RemoteCollection(id: '1', name: '旅行', count: 2, coverUrl: ''),
+      RemoteCollection(id: '3', name: '海边', count: 0, coverUrl: ''),
+    ],
+    cursor: '0',
+    hasMore: false,
+  );
+
+  @override
+  Future<void> collectPost(
+    String awemeId,
+    bool collect, {
+    int awemeType = 0,
+  }) async {
+    if (collect) saves++;
+  }
+
+  @override
+  Future<void> moveToCollectionFolder(
+    String awemeId,
+    RemoteCollection folder,
+  ) async {
+    moves.add((awemeId, folder.id));
   }
 }
 
@@ -251,9 +294,9 @@ void main() {
     expect(find.text('19'), findsOneWidget);
     expect(find.text('抖音拒绝了本次点赞测试'), findsOneWidget);
 
-    await tester.tap(find.text('更多'));
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded));
     await tester.pumpAndSettle();
-    expect(find.text('收藏到收藏夹'), findsNothing);
+    expect(find.text('收藏到收藏夹'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -281,5 +324,57 @@ void main() {
     expect(find.text('保存图片到本地'), findsOneWidget);
     expect(find.text('保存视频到本地'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('更多菜单可把作品收藏到抖音收藏夹', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _FolderApi();
+    final controller = AppController(api: api);
+    await controller.init();
+    addTearDown(controller.dispose);
+    const post = VideoPost(
+      id: 'folder-post',
+      description: '要收藏到收藏夹的作品',
+      author: VideoAuthor(id: 'author', nickname: '作者', avatarUrl: ''),
+      coverUrl: '',
+      videoUrl: '',
+      webUrl: 'https://www.douyin.com/note/folder-post',
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      collectCount: 0,
+      duration: Duration.zero,
+      kind: 'images',
+      images: ['https://example.com/image.jpg'],
+    );
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(
+          home: Scaffold(body: PostFeedPage(post: post, active: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('post_more_collect_folder')),
+    );
+    await tester.tap(find.byKey(const ValueKey('post_more_collect_folder')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('选择收藏夹'), findsOneWidget);
+    expect(find.text('旅行'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('collect_folder_3')));
+    await tester.pumpAndSettle();
+    expect(api.saves, 1, reason: '未收藏时先调用收藏接口');
+    expect(api.moves, [('folder-post', '3')]);
+    expect(find.text('已收藏到「海边」'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
   });
 }

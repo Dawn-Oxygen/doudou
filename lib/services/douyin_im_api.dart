@@ -183,6 +183,7 @@ class DouyinImApi {
   static const _messagesCmd = 301;
   static const _infoCmd = 610;
   static const _initCmd = 2043;
+  static const _readCmd = 2002;
 
   String get _origin => _web.imOrigin;
 
@@ -210,6 +211,32 @@ class DouyinImApi {
   }) async {
     final list = await _loadConversations(maxPages: maxPages, onlyId: id);
     return list.isEmpty ? null : list.first;
+  }
+
+  /// 向抖音上报会话已读（推进服务端 read_index，其他设备也显示已读）。
+  ///
+  /// 与 MyDouyin `MarkChatRead` 一致：命令 2002、body 包在字段 604；
+  /// body 字段 1=会话 ID、2=short_id、3=类型（1 单聊 / 2 群聊）、4=read_index、5=0。
+  Future<void> markConversationRead(ImConversation conversation) async {
+    _ensureLogin();
+    final readIndex = conversation.lastMessage?.index ?? BigInt.zero;
+    if (conversation.id.isEmpty ||
+        conversation.shortId <= BigInt.zero ||
+        readIndex <= BigInt.zero) {
+      return;
+    }
+    final writer = _PbWriter()
+      ..fieldString(1, conversation.id)
+      ..fieldBigInt(2, conversation.shortId)
+      ..fieldInt(3, conversation.type == 2 ? 2 : 1)
+      ..fieldBigInt(4, readIndex)
+      ..fieldInt(5, 0);
+    await _call(
+      _readCmd,
+      writer.takeBytes(),
+      bodyField: 604,
+      requireBody: false,
+    );
   }
 
   Future<List<ImConversation>> _loadConversations({
@@ -440,13 +467,20 @@ class DouyinImApi {
     return BigInt.zero;
   }
 
-  Future<_PbFields> _call(int cmd, Uint8List payload) async {
-    final envelope = _envelope(cmd, payload);
+  Future<_PbFields> _call(
+    int cmd,
+    Uint8List payload, {
+    int? bodyField,
+    bool requireBody = true,
+  }) async {
+    final envelope = _envelope(cmd, payload, bodyField: bodyField);
+    final field = bodyField ?? cmd;
     final path = switch (cmd) {
       _sendCmd => '/v1/message/send',
       _messagesCmd => '/v1/message/get_by_conversation',
       _infoCmd => '/v2/conversation/get_info_list',
       _initCmd => '/v1/message/get_message_by_init',
+      _readCmd => '/v3/conversation/mark_read',
       _ => throw DouyinImException('CMD', '未知私信命令 $cmd'),
     };
     late http.Response response;
@@ -473,13 +507,15 @@ class DouyinImApi {
     if (response.statusCode == 403 || response.statusCode == 429) {
       throw const DouyinImException('RISK_CONTROL', '抖音拒绝了私信请求，请稍后重试');
     }
-    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+    if (response.statusCode != 200) {
       throw DouyinImException(
         'HTTP_${response.statusCode}',
-        response.statusCode == 200
-            ? '私信接口返回空响应，登录状态可能已失效'
-            : '私信接口请求失败（HTTP ${response.statusCode}）',
+        '私信接口请求失败（HTTP ${response.statusCode}）',
       );
+    }
+    if (response.bodyBytes.isEmpty) {
+      if (!requireBody) return _PbFields(const {});
+      throw const DouyinImException('HTTP_200', '私信接口返回空响应，登录状态可能已失效');
     }
     final top = _decodeFields(response.bodyBytes);
     if (top == null) {
@@ -498,12 +534,12 @@ class DouyinImApi {
         message.isEmpty ? '私信接口返回异常' : message,
       );
     }
-    return top.subOf(6)?.subOf(cmd) ?? _PbFields(const {});
+    return top.subOf(6)?.subOf(field) ?? _PbFields(const {});
   }
 
-  Uint8List _envelope(int cmd, Uint8List payload) {
+  Uint8List _envelope(int cmd, Uint8List payload, {int? bodyField}) {
     _seq += 1;
-    final body = _PbWriter()..fieldBytes(cmd, payload);
+    final body = _PbWriter()..fieldBytes(bodyField ?? cmd, payload);
     final writer = _PbWriter()
       ..fieldInt(1, cmd)
       ..fieldInt(2, _seq)

@@ -18,7 +18,8 @@ class RemoteCollection {
     final data = {...json, ...info};
     return RemoteCollection(
       id: _text(
-        data['collects_id'] ??
+        data['collects_id_str'] ??
+            data['collects_id'] ??
             data['collect_id'] ??
             data['collection_id'] ??
             data['cid'] ??
@@ -32,14 +33,16 @@ class RemoteCollection {
             data['title'],
       ).ifEmpty('未命名收藏夹'),
       count: _int(
-        data['aweme_count'] ??
+        data['total_number'] ??
+            data['aweme_count'] ??
             data['item_count'] ??
             data['video_count'] ??
             data['count'] ??
             data['total'],
       ),
       coverUrl: _mediaUrl(
-        data['cover'] ??
+        data['collects_cover'] ??
+            data['cover'] ??
             data['cover_url'] ??
             data['aweme_cover'] ??
             data['first_aweme_cover'],

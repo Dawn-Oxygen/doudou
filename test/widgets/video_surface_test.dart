@@ -150,7 +150,7 @@ Future<void> _openOptions(WidgetTester tester) async {
   );
   await tester.pumpAndSettle();
   // 依次是声音、弹幕、听视频三个开关。
-  expect(find.byType(SwitchListTile), findsNWidgets(3));
+  expect(find.byType(SwitchListTile), findsNWidgets(2));
   expect(
     find.byType(ChoiceChip),
     findsNWidgets(AppPreferences.playbackSpeeds.length),
@@ -687,6 +687,11 @@ void main() {
           var preferenceNotifications = 0;
           app.preferencesNotifier.addListener(() => preferenceNotifications++);
           await _openOptions(tester);
+          expect(
+            find.byKey(const ValueKey('player_danmaku_send')),
+            findsOneWidget,
+            reason: '播放设置里应有发弹幕入口',
+          );
           expect(AppPreferences.playbackSpeeds, [
             0.5,
             0.75,
@@ -1249,6 +1254,9 @@ void main() {
         findsOneWidget,
       );
 
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('player_quality_高清 720P')),
+      );
       await tester.tap(find.byKey(const ValueKey('player_quality_高清 720P')));
       await tester.pumpAndSettle();
       expect(

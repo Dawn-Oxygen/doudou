@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_preferences.dart';
 import '../models/im_models.dart';
 import '../models/live_room.dart';
+import '../models/remote_collection.dart';
 import '../models/trending_board.dart';
 import '../models/video_post.dart';
 import '../services/cookie_parser.dart';
@@ -572,6 +573,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> hidePost(VideoPost post, {bool alsoAuthor = false}) async {
     if (post.id.isEmpty) return;
+    // 登录态下把「不感兴趣」上报抖音（MyDouyin MarkNotInterested）；失败不影响本地隐藏。
+    if (hasCookie) unawaited(_reportNotInterested(post.id));
     _hiddenPosts.add(post.id);
     if (alsoAuthor && post.author.id.isNotEmpty) {
       _hiddenAuthors.add(post.author.id);
@@ -583,6 +586,37 @@ class AppController extends ChangeNotifier {
     if (alsoAuthor) await _persistSet('hidden_authors', _hiddenAuthors);
     // 屏蔽后列表可能过短，自动补一些新作品。
     if (_posts.length < 3) unawaited(loadMoreFeed());
+  }
+
+  Future<void> _reportNotInterested(String postId) async {
+    try {
+      await api.markNotInterested(postId);
+    } catch (_) {
+      // 反馈上报失败时保留本地隐藏，用户无感知。
+    }
+  }
+
+  /// 把作品收藏到指定抖音收藏夹：未收藏时先收藏，再移入目标收藏夹。
+  Future<void> saveToCollectionFolder(
+    VideoPost post,
+    RemoteCollection folder,
+  ) async {
+    if (!hasCookie) {
+      throw const DouyinApiException('LOGIN_REQUIRED', '收藏到收藏夹需要先登录 Cookie');
+    }
+    if (post.id.isEmpty || !folder.isUsable) {
+      throw const DouyinApiException('COLLECT_FOLDER_INVALID', '作品或收藏夹信息不完整');
+    }
+    if (!isSaved(post)) {
+      await api.collectPost(
+        post.id,
+        true,
+        awemeType: post.isImagePost ? 68 : 0,
+      );
+      _confirmedSaved[post.id] = true;
+      notifyListeners();
+    }
+    await api.moveToCollectionFolder(post.id, folder);
   }
 
   Future<void> unhidePost(String postId) async {
@@ -1039,6 +1073,8 @@ class AppController extends ChangeNotifier {
       _readMarks[conversation.id] = mark;
       await _persistReadMarks();
     }
+    // 同步向抖音推进服务端 read_index（MyDouyin MarkChatRead）；失败保留本机已读。
+    if (hasCookie) unawaited(_reportConversationRead(conversation));
     var changed = false;
     for (final list in [_conversations, _foldedConversations]) {
       final index = list.indexWhere((item) => item.id == conversation.id);
@@ -1051,6 +1087,14 @@ class AppController extends ChangeNotifier {
     if (!changed) return;
     _unreadMessages = _totalUnread;
     notifyListeners();
+  }
+
+  Future<void> _reportConversationRead(ImConversation conversation) async {
+    try {
+      await im.markConversationRead(conversation);
+    } catch (_) {
+      // 服务端已读上报失败不影响本机已读状态。
+    }
   }
 
   /// 通知中心。[group] 为 null 时沿用当前分组，切换分组会强制重载。
