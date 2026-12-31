@@ -469,4 +469,67 @@ void main() {
     );
     expect(built['share_id'], '9988_1700000000000_7300000000000000001');
   });
+
+  test('发送收藏表情与 GIF：msgType 5、aweType 501，url 使用原始地址', () async {
+    final sent = <http.Request>[];
+    final client = MockClient((request) async {
+      sent.add(request);
+      return http.Response.bytes(_sendResponse(24680), 200);
+    });
+    final api = DouyinWebApi(client: client);
+    addTearDown(api.close);
+    api.setUserCookie('sessionid=abc; ttwid=tt');
+    final im = DouyinImApi(api, client: client);
+
+    const fav = DouyinSticker(
+      name: '开心',
+      kind: DouyinStickerKind.favorite,
+      id: 778899,
+      packageId: 55,
+      animateType: 'webp',
+      resourceType: 2,
+      width: 120,
+      height: 120,
+      staticUri: 'static/fav',
+      staticUrls: ['https://example.com/fav.webp'],
+    );
+    expect(await im.sendSticker(fav, _conversation()), BigInt.from(24680));
+    final favMsg = _decode(_sentMessagePayload(sent.first));
+    expect(favMsg[6]!.first, 5);
+    final favContent = jsonDecode(
+      utf8.decode(favMsg[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
+    expect(favContent['aweType'], 501);
+    expect(favContent['display_name'], '开心');
+    expect(favContent['image_id'], 778899);
+    expect(favContent['package_id'], 55);
+    expect(favContent['image_type'], 'webp');
+    expect(favContent['resource_type'], 2);
+    final favUrl = favContent['url'] as Map<String, dynamic>;
+    expect(favUrl['uri'], 'static/fav');
+    expect(favUrl['url_list'], ['https://example.com/fav.webp']);
+
+    const gif = DouyinSticker(
+      name: '猫猫',
+      kind: DouyinStickerKind.gif,
+      gifId: 13572468,
+      animateType: 'gif',
+      resourceType: 2,
+      width: 200,
+      height: 200,
+      animatedUri: 'gif/cat',
+      animatedUrls: ['https://example.com/cat.gif'],
+    );
+    await im.sendSticker(gif, _conversation());
+    final gifMsg = _decode(_sentMessagePayload(sent.last));
+    expect(gifMsg[6]!.first, 5);
+    final gifContent = jsonDecode(
+      utf8.decode(gifMsg[4]!.first as List<int>),
+    ) as Map<String, dynamic>;
+    expect(gifContent['aweType'], 501);
+    expect(gifContent['image_id'], 13572468);
+    final gifUrl = gifContent['url'] as Map<String, dynamic>;
+    expect(gifUrl['uri'], 'gif/cat');
+    expect(gifUrl['url_list'], ['https://example.com/cat.gif']);
+  });
 }

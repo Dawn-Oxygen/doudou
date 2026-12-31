@@ -16,6 +16,7 @@ import '../services/cover_color.dart';
 import '../services/douyin_im_api.dart';
 import '../services/douyin_live_api.dart';
 import '../services/douyin_web_api.dart';
+import '../services/video_orientation.dart';
 
 class AppController extends ChangeNotifier {
   AppController({
@@ -86,6 +87,11 @@ class AppController extends ChangeNotifier {
   /// 抖音 Web 私信接口没有公开的已读上报命令，这里在本机保持已读，
   /// 直到出现比标记更新的消息才恢复未读。
   final Map<String, String> _readMarks = <String, String>{};
+
+  /// 会话「消息免打扰 / 置顶聊天」的本机覆盖：Web 接口没有对应写方法，
+  /// 用户切换后保存在本机并覆盖服务端 settingExt 的默认值。
+  final Map<String, bool> _mutedOverrides = <String, bool>{};
+  final Map<String, bool> _pinnedOverrides = <String, bool>{};
   final List<VideoPost> _history = <VideoPost>[];
   final List<String> _searchHistory = <String>[];
   static const _historyLimit = 100;
@@ -94,6 +100,9 @@ class AppController extends ChangeNotifier {
   TrendingBoard _trendingBoard = TrendingBoard.empty;
   SharedPreferences? _preferences;
   int _navigationIndex = 0;
+
+  /// 是否处于「横屏全屏看视频」模式（锁定横向 + 隐藏底部导航与顶栏）。
+  bool _videoLandscape = false;
   int _feedResetTick = 0;
   bool _busy = false;
   bool _loadingTrending = false;
@@ -253,6 +262,8 @@ class AppController extends ChangeNotifier {
     );
     _progress.addAll(_readProgress(preferences));
     _readMarks.addAll(_readStringMap(preferences, 'im_read_marks'));
+    _mutedOverrides.addAll(_readBoolMap(preferences, 'im_muted_overrides'));
+    _pinnedOverrides.addAll(_readBoolMap(preferences, 'im_pinned_overrides'));
     _history.addAll(_readPosts(preferences, 'history_posts'));
     _searchHistory.addAll(
       preferences.getStringList('search_history') ?? const [],
@@ -343,9 +354,24 @@ class AppController extends ChangeNotifier {
     await _preferences?.remove('theme_mode');
   }
 
+  bool get videoLandscape => _videoLandscape;
+
+  /// 切换横屏全屏看视频：锁定横向并进入沉浸式，退出时恢复竖屏与系统栏。
+  Future<void> setVideoLandscape(bool enabled) async {
+    if (_videoLandscape == enabled) return;
+    _videoLandscape = enabled;
+    notifyListeners();
+    await applyVideoLandscape(enabled);
+  }
+
   void setNavigationIndex(int value) {
     if (_navigationIndex == value) return;
     _navigationIndex = value;
+    // 离开首页时一并退出横屏全屏，避免其他页面缺少底部导航。
+    if (value != 0 && _videoLandscape) {
+      _videoLandscape = false;
+      unawaited(applyVideoLandscape(false));
+    }
     notifyListeners();
   }
 
@@ -784,6 +810,10 @@ class AppController extends ChangeNotifier {
     _resetFollowingFeed();
     _conversations.clear();
     _foldedConversations.clear();
+    _mutedOverrides.clear();
+    _pinnedOverrides.clear();
+    await _preferences?.remove('im_muted_overrides');
+    await _preferences?.remove('im_pinned_overrides');
     _notices.clear();
     _conversationsLoaded = false;
     _conversationsError = null;
@@ -1048,7 +1078,7 @@ class AppController extends ChangeNotifier {
       final visible = <ImConversation>[];
       final folded = <ImConversation>[];
       for (final conversation in list) {
-        final item = _applyReadMark(conversation);
+        final item = _applyConversationFlags(_applyReadMark(conversation));
         if (item.isFolded) {
           folded.add(item);
         } else if (!item.hiddenInMainList) {
@@ -1058,9 +1088,11 @@ class AppController extends ChangeNotifier {
       _pruneReadMarks(list);
       await _applyConversationRemarks(visible);
       await _applyConversationRemarks(folded);
+      // 置顶会话排在最前，其余保持服务端顺序。
       _conversations
         ..clear()
-        ..addAll(visible);
+        ..addAll(visible.where((item) => item.pinned))
+        ..addAll(visible.where((item) => !item.pinned));
       _foldedConversations
         ..clear()
         ..addAll(folded);
@@ -1115,6 +1147,60 @@ class AppController extends ChangeNotifier {
     final before = _readMarks.length;
     _readMarks.removeWhere((id, _) => !ids.contains(id));
     if (_readMarks.length != before) unawaited(_persistReadMarks());
+  }
+
+  ImConversation _applyConversationFlags(ImConversation conversation) {
+    final muted = _mutedOverrides[conversation.id];
+    final pinned = _pinnedOverrides[conversation.id];
+    if (muted == null && pinned == null) return conversation;
+    return conversation.copyWith(
+      muted: muted ?? conversation.muted,
+      pinned: pinned ?? conversation.pinned,
+    );
+  }
+
+  void _replaceConversation(ImConversation conversation) {
+    for (final list in [_conversations, _foldedConversations]) {
+      final index = list.indexWhere((item) => item.id == conversation.id);
+      if (index >= 0) list[index] = conversation;
+    }
+    final ordered = <ImConversation>[
+      ..._conversations.where((item) => item.pinned),
+      ..._conversations.where((item) => !item.pinned),
+    ];
+    _conversations
+      ..clear()
+      ..addAll(ordered);
+  }
+
+  /// 切换会话「消息免打扰」。仅本机生效，重新加载会话后仍保留。
+  Future<void> setConversationMuted(
+    ImConversation conversation,
+    bool muted,
+  ) async {
+    if (conversation.id.isEmpty) return;
+    _mutedOverrides[conversation.id] = muted;
+    _replaceConversation(conversation.copyWith(muted: muted));
+    notifyListeners();
+    await _preferences?.setString(
+      'im_muted_overrides',
+      jsonEncode(_mutedOverrides),
+    );
+  }
+
+  /// 切换会话「置顶聊天」。仅本机生效，置顶会话排在会话列表最前。
+  Future<void> setConversationPinned(
+    ImConversation conversation,
+    bool pinned,
+  ) async {
+    if (conversation.id.isEmpty) return;
+    _pinnedOverrides[conversation.id] = pinned;
+    _replaceConversation(conversation.copyWith(pinned: pinned));
+    notifyListeners();
+    await _preferences?.setString(
+      'im_pinned_overrides',
+      jsonEncode(_pinnedOverrides),
+    );
   }
 
   Future<void> markConversationRead(ImConversation conversation) async {
@@ -1331,6 +1417,24 @@ class AppController extends ChangeNotifier {
 
   Future<void> _persistReadMarks() async {
     await _preferences?.setString('im_read_marks', jsonEncode(_readMarks));
+  }
+
+  Map<String, bool> _readBoolMap(SharedPreferences preferences, String key) {
+    final raw = preferences.getString(key);
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final result = <String, bool>{};
+      for (final entry in decoded.entries) {
+        if (entry.key is String && entry.value is bool) {
+          result[entry.key as String] = entry.value as bool;
+        }
+      }
+      return result;
+    } on FormatException {
+      return const {};
+    }
   }
 
   Map<String, String> _readStringMap(

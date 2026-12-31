@@ -29,7 +29,7 @@ class VideoFeedScreen extends StatefulWidget {
 class _VideoFeedScreenState extends State<VideoFeedScreen> {
   late final PageController _pageController;
   late int _index;
-  bool _landscape = false;
+  AppController? _appController;
   String? _lastDynamicPostId;
   VideoPreloader? _preloader;
   bool _preloadScheduled = false;
@@ -44,7 +44,9 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final api = AppScope.of(context).api;
+    final controller = AppScope.of(context);
+    _appController = controller;
+    final api = controller.api;
     if (_preloader?.api == api) return;
     _preloader?.dispose();
     _preloader = VideoPreloader(api: api);
@@ -65,34 +67,13 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
   @override
   void dispose() {
     _preloader?.dispose();
-    if (_landscape) {
-      unawaited(
-        SystemChrome.setPreferredOrientations(DeviceOrientation.values),
-      );
-      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    final controller = _appController;
+    // 退出页面时归还屏幕方向，避免其他页面仍停留在横屏全屏。
+    if (controller != null && controller.videoLandscape) {
+      unawaited(controller.setVideoLandscape(false));
     }
     _pageController.dispose();
     super.dispose();
-  }
-
-  /// 移动端进入横屏沉浸模式；桌面与 Web 端仍按窗口尺寸自适应。
-  Future<void> _toggleLandscape() async {
-    final next = !_landscape;
-    setState(() => _landscape = next);
-    try {
-      if (next) {
-        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-        await SystemChrome.setPreferredOrientations(const [
-          DeviceOrientation.landscapeLeft,
-          DeviceOrientation.landscapeRight,
-        ]);
-      } else {
-        await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-        await SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-      }
-    } catch (_) {
-      // Web 与桌面端可能不支持方向锁定，保持当前窗口即可。
-    }
   }
 
   /// 自动连播：切到下一条作品。
@@ -136,6 +117,8 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
         ),
       );
     }
+    final controller = AppScope.of(context);
+    final landscape = controller.videoLandscape;
     _syncDynamicColor(context);
     _schedulePreload();
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -181,7 +164,10 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
                             ?.copyWith(
                               color: AppTheme.onOverlay,
                               shadows: const [
-                                Shadow(color: AppTheme.overlayScrim, blurRadius: 4),
+                                Shadow(
+                                  color: AppTheme.overlayScrim,
+                                  blurRadius: 4,
+                                ),
                               ],
                             ),
                       ),
@@ -200,17 +186,19 @@ class _VideoFeedScreenState extends State<VideoFeedScreen> {
                     ),
                     const SizedBox(width: 6),
                     IconButton.filledTonal(
-                      onPressed: _toggleLandscape,
+                      key: const ValueKey('video_feed_landscape'),
+                      onPressed: () =>
+                          unawaited(controller.setVideoLandscape(!landscape)),
                       style: IconButton.styleFrom(
                         backgroundColor: AppTheme.overlaySurface,
                         foregroundColor: AppTheme.onOverlay,
                       ),
                       icon: Icon(
-                        _landscape
+                        landscape
                             ? Icons.fullscreen_exit_rounded
                             : Icons.fullscreen_rounded,
                       ),
-                      tooltip: _landscape ? '退出横屏全屏' : '横屏全屏',
+                      tooltip: landscape ? '退出横屏全屏' : '横屏全屏',
                     ),
                   ],
                 ),

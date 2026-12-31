@@ -1692,6 +1692,93 @@ class DouyinWebApi {
     return emojis;
   }
 
+  /// 私信收藏的表情（`CUSTOM_STICKER_PAGE`）。需要登录 Cookie。
+  ///
+  /// 参考 MyDouyin `DMStickers(Favorites, cursor)`：
+  /// `GET /aweme/v1/web/im/resource/list/aggregation/`，返回
+  /// `custom_sticker_page_list.resources[].stickers[]` 与下一页游标。
+  Future<DouyinStickerPage> fetchFavoriteStickers({int cursor = 0}) async {
+    _requireLogin('读取收藏表情');
+    final data = await _get(
+      '/aweme/v1/web/im/resource/list/aggregation/',
+      {
+        'app_id': '1128',
+        'scenes': 'CUSTOM_STICKER_PAGE',
+        'custom_cursor': '$cursor',
+        'custom_page_size': '50',
+        'source': 'CUSTOM_STICKER_PAGE',
+      },
+      commonOverrides: const {
+        'aid': '1128',
+        'version_code': '170400',
+        'version_name': '17.4.0',
+      },
+    );
+    final page = _map(data['custom_sticker_page_list']);
+    final items = <DouyinSticker>[];
+    final seen = <String>{};
+    final resources = page['resources'];
+    if (resources is List) {
+      for (final row in resources) {
+        final stickers = _map(row)['stickers'];
+        if (stickers is! List) continue;
+        for (final raw in stickers) {
+          final sticker = DouyinSticker.tryParse(
+            raw,
+            kind: DouyinStickerKind.favorite,
+          );
+          if (sticker == null || !sticker.isUsable) continue;
+          final key = sticker.idStr.isNotEmpty
+              ? sticker.idStr
+              : '${sticker.previewUrl}|${sticker.name}';
+          if (seen.add(key)) items.add(sticker);
+        }
+      }
+    }
+    final next = _int(page['next_cursor']);
+    final done =
+        page['is_completed'] == true || _int(page['is_completed']) == 1;
+    return DouyinStickerPage(
+      items: items,
+      nextCursor: next > cursor ? next : 0,
+      hasMore: !done && next > cursor,
+    );
+  }
+
+  /// 私信 GIF 热门表情（`im/resources/emoticon/trending`）。
+  ///
+  /// 参考 MyDouyin `DMStickers(GIFs, 0)`；预览与发送都用 `single_hey_can_id`。
+  Future<List<DouyinSticker>> fetchTrendingStickers() async {
+    final data = await _get(
+      '/aweme/v1/web/im/resources/emoticon/trending',
+      {'cursor': '0', 'count': '50', 'groupId': '1'},
+      commonOverrides: const {
+        'aid': '1128',
+        'version_code': '170400',
+        'version_name': '17.4.0',
+      },
+    );
+    final container = _map(data['emoticon_data']).isNotEmpty
+        ? _map(data['emoticon_data'])
+        : _map(data['data']);
+    final raw = container['stickers'] ?? data['stickers'];
+    if (raw is! List) return const [];
+    final items = <DouyinSticker>[];
+    final seen = <String>{};
+    for (final entry in raw) {
+      final sticker = DouyinSticker.tryParse(
+        entry,
+        kind: DouyinStickerKind.gif,
+      );
+      if (sticker == null || !sticker.isUsable) continue;
+      final key = sticker.gifId is num || sticker.gifId is String
+          ? '${sticker.gifId}'
+          : sticker.previewUrl;
+      if (seen.add(key)) items.add(sticker);
+    }
+    return items;
+  }
+
   /// 私信联系人资料（含抖音备注）。
   ///
   /// 官方私信页通过 `im/user/info` 批量读取，`remark_name` 即好友备注；

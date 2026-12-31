@@ -6,6 +6,7 @@ import 'screens/home_screen.dart';
 import 'screens/live_screen.dart';
 import 'screens/messages_screen.dart';
 import 'screens/profile_screen.dart';
+import 'services/video_orientation.dart';
 import 'state/app_controller.dart';
 import 'theme/app_theme.dart';
 import 'widgets/common.dart';
@@ -100,11 +101,17 @@ class DoudouHomeShell extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 900;
+        // 首页横屏看视频：沉浸模式或横屏视口都收起导航，把画面完整让给视频。
+        final hideNavigation =
+            immersive ||
+            (isHome &&
+                (controller.videoLandscape ||
+                    isCompactLandscape(constraints.biggest)));
         if (!wide) {
           return Scaffold(
             backgroundColor: isHome ? AppTheme.mediaSurface : null,
             body: body,
-            bottomNavigationBar: immersive
+            bottomNavigationBar: hideNavigation
                 ? null
                 : _BottomNavigation(index: index),
           );
@@ -114,7 +121,7 @@ class DoudouHomeShell extends StatelessWidget {
           backgroundColor: isHome ? AppTheme.mediaSurface : null,
           body: Row(
             children: [
-              if (!immersive)
+              if (!hideNavigation)
                 SafeArea(
                   right: false,
                   child: NavigationRail(
@@ -152,7 +159,7 @@ class DoudouHomeShell extends StatelessWidget {
                     ],
                   ),
                 ),
-              if (!immersive)
+              if (!hideNavigation)
                 VerticalDivider(
                   width: 1,
                   thickness: 1,

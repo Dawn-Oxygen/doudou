@@ -7,6 +7,7 @@ import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/theme/app_theme.dart';
+import 'package:doudou/widgets/im_emoji_panel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -32,6 +33,7 @@ class _ChatIm extends DouyinImApi {
   final calls = <BigInt>[];
   final sent = <String>[];
   final sentDynamic = <DouyinDynamicEmoji>[];
+  final sentStickers = <DouyinSticker>[];
 
   @override
   Future<ImConversation> refresh(ImConversation conversation) async =>
@@ -50,6 +52,15 @@ class _ChatIm extends DouyinImApi {
   ) async {
     sentDynamic.add(emoji);
     return BigInt.from(1001);
+  }
+
+  @override
+  Future<BigInt> sendSticker(
+    DouyinSticker sticker,
+    ImConversation conversation,
+  ) async {
+    sentStickers.add(sticker);
+    return BigInt.from(1002);
   }
 
   @override
@@ -248,7 +259,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(im.sentDynamic.map((emoji) => emoji.displayName), ['续火花']);
-    expect(find.text('续火花'), findsNothing);
+    // 新设计发送后保留表情面板，续火花同时出现在面板与消息气泡里。
+    expect(find.text('续火花'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (widget) =>
@@ -257,8 +269,9 @@ void main() {
             (widget.image as NetworkImage).url ==
                 'https://example.com/xuhuohua.png',
       ),
-      findsOneWidget,
+      findsNWidgets(2),
     );
+    expect(find.byType(ImEmojiPanel), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -336,7 +349,6 @@ void main() {
 
     await _pumpChat(tester, controller, _conversation(peerSecUid: 'peer-sec'));
     expect(find.byTooltip('查看对方主页'), findsOneWidget);
-    expect(find.text('抖音私信 · 点按查看主页'), findsOneWidget);
 
     await tester.tap(find.byTooltip('查看对方主页'));
     await tester.pumpAndSettle();
@@ -374,7 +386,6 @@ void main() {
     );
     await _pumpChat(tester, controller, group);
     expect(find.byTooltip('查看对方主页'), findsNothing);
-    expect(find.text('群聊 · 3 人'), findsOneWidget);
     await tester.tap(find.text('测试会话'), warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(find.byType(AuthorScreen), findsNothing);
@@ -382,5 +393,247 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  testWidgets('聊天更多菜单可切换消息免打扰与置顶并持久化', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await _pumpChat(tester, controller, _conversation());
+    await tester.tap(find.byKey(const ValueKey('im_chat_more')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('消息免打扰'), findsOneWidget);
+    expect(find.text('置顶聊天'), findsOneWidget);
+    expect(find.text('举报'), findsOneWidget);
+    Switch switchOf(String key) => tester.widget<Switch>(
+      find.descendant(
+        of: find.byKey(ValueKey(key)),
+        matching: find.byType(Switch),
+      ),
+    );
+    expect(switchOf('im_menu_mute').value, isFalse);
+    expect(switchOf('im_menu_pin').value, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('im_menu_mute')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('im_menu_pin')));
+    await tester.pumpAndSettle();
+    expect(switchOf('im_menu_mute').value, isTrue);
+    expect(switchOf('im_menu_pin').value, isTrue);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString('im_muted_overrides')!), {
+      '0:1:1:2': true,
+    });
+    expect(jsonDecode(prefs.getString('im_pinned_overrides')!), {
+      '0:1:1:2': true,
+    });
+
+    await tester.tap(find.byKey(const ValueKey('im_menu_report')));
+    await tester.pumpAndSettle();
+    expect(find.text('举报该会话'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pumpAndSettle();
+    expect(find.text('举报该会话'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('私信表情面板支持互动、表情、收藏与 GIF 四个分组', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final requested = <String>[];
+    final client = MockClient((request) async {
+      requested.add(request.url.path);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {'set-cookie': 'ttwid=test-ttwid'},
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return http.Response(
+          '{"e":0,"web_id":"webid-123"}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/emoji/list/') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'emoji_list': [
+              {
+                'display_name': '[微笑]',
+                'emoji_url': {
+                  'url_list': ['https://example.com/smile.png'],
+                },
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/im/strategy/config') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'interactive_resource_config': {
+              '互动表情': {
+                'interactive_resources': [
+                  {
+                    'display_name': '续火花',
+                    'static_url': 'https://example.com/xuhuohua.png',
+                    'static_type': 'png',
+                    'width': 100,
+                    'height': 100,
+                    'resource_type': 4,
+                    'version': 2,
+                    'biz_type': 1,
+                    'extra': {'light_interaction': '续火花'},
+                  },
+                ],
+              },
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/im/resource/list/aggregation/') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'custom_sticker_page_list': {
+              'resources': [
+                {
+                  'stickers': [
+                    {
+                      'display_name': '开心',
+                      'id': 778899,
+                      'animate_type': 'webp',
+                      'width': 120,
+                      'height': 120,
+                      'resource_type': 2,
+                      'static_url': {
+                        'uri': 'static/fav',
+                        'url_list': ['https://example.com/fav.webp'],
+                      },
+                    },
+                  ],
+                },
+              ],
+              'is_completed': true,
+              'next_cursor': 0,
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/aweme/v1/web/im/resources/emoticon/trending') {
+        return http.Response(
+          jsonEncode({
+            'status_code': 0,
+            'emoticon_data': {
+              'stickers': [
+                {
+                  'display_name': '猫猫',
+                  'single_hey_can_id': 13572468,
+                  'animate_type': 'gif',
+                  'width': 200,
+                  'height': 200,
+                  'resource_type': 2,
+                  'animate_url': {
+                    'uri': 'gif/cat',
+                    'url_list': ['https://example.com/cat.gif'],
+                  },
+                },
+              ],
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(client: client),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await _pumpChat(tester, controller, _conversation());
+    await tester.tap(find.byTooltip('表情'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ImEmojiPanel), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('im_emoji_tab_interactive')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('im_emoji_tab_emoji')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('im_emoji_tab_favorites')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('im_emoji_tab_gif')), findsOneWidget);
+    expect(find.byTooltip('续火花'), findsOneWidget);
+
+    // 收藏表情：切到收藏分组后按需拉取，点按发送表情消息。
+    await tester.tap(find.byKey(const ValueKey('im_emoji_tab_favorites')));
+    await tester.pumpAndSettle();
+    expect(requested, contains('/aweme/v1/web/im/resource/list/aggregation/'));
+    expect(find.byKey(const ValueKey('im_sticker_favorite_0')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('im_sticker_favorite_0')));
+    await tester.pumpAndSettle();
+    expect(im.sentStickers.map((sticker) => sticker.name), ['开心']);
+    final fav = im.sentStickers.first;
+    expect(fav.toMessageContent()['aweType'], 501);
+    expect(fav.toMessageContent()['image_id'], 778899);
+
+    // GIF 分组：同样按需加载并发送。
+    await tester.tap(find.byKey(const ValueKey('im_emoji_tab_gif')));
+    await tester.pumpAndSettle();
+    expect(requested, contains('/aweme/v1/web/im/resources/emoticon/trending'));
+    expect(find.byKey(const ValueKey('im_sticker_gif_0')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('im_sticker_gif_0')));
+    await tester.pumpAndSettle();
+    expect(im.sentStickers.map((sticker) => sticker.name), ['开心', '猫猫']);
+    final gif = im.sentStickers.last;
+    expect(gif.toMessageContent()['image_id'], 13572468);
+
+    // 普通表情分组：点按插入输入框。
+    await tester.tap(find.byKey(const ValueKey('im_emoji_tab_emoji')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('[微笑]'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '[微笑]',
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
   });
 }

@@ -17,6 +17,7 @@ import '../screens/topic_screen.dart';
 import '../screens/video_feed_screen.dart';
 import '../services/douyin_web_api.dart';
 import '../services/media_downloader.dart';
+import '../services/video_orientation.dart';
 import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -98,73 +99,114 @@ class _PostFeedPageState extends State<PostFeedPage> with RouteAware {
     final immersive = controller.preferences.immersiveMode;
     final listening =
         controller.preferences.listenMode && !widget.post.isImagePost;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        VideoSurface(
-          post: widget.post,
-          active: widget.active && !_routeCovered,
-          onCompleted: widget.onCompleted,
-          preloader: widget.preloader,
-          onControllerChanged: _handleControllerChanged,
-        ),
-        if (!listening)
-          const IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    AppTheme.overlayScrim,
-                    AppTheme.transparent,
-                    AppTheme.transparent,
-                    AppTheme.overlayScrimStrong,
-                  ],
-                  stops: [0, .18, .48, 1],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 手机横屏等「矮宽」视口：文案收窄、操作列收紧并缩放到可用高度。
+        final compact = isCompactLandscape(constraints.biggest);
+        final captionRight = compact
+            ? (constraints.maxWidth * .46).clamp(72.0, 360.0).toDouble()
+            : (immersive ? 16.0 : 92.0);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            VideoSurface(
+              post: widget.post,
+              active: widget.active && !_routeCovered,
+              onCompleted: widget.onCompleted,
+              preloader: widget.preloader,
+              onControllerChanged: _handleControllerChanged,
+            ),
+            if (!listening)
+              const IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        AppTheme.overlayScrim,
+                        AppTheme.transparent,
+                        AppTheme.transparent,
+                        AppTheme.overlayScrimStrong,
+                      ],
+                      stops: [0, .18, .48, 1],
+                    ),
+                  ),
                 ),
               ),
+            // 简介位于进度条之上；进度条单独贴紧视频底边全宽铺开（参考抖音）。
+            if (!listening)
+              Positioned(
+                left: 16,
+                right: captionRight,
+                bottom: compact ? 16 : (immersive ? 28 : 24),
+                child: _PostCaption(
+                  post: widget.post,
+                  immersive: immersive,
+                  compact: compact,
+                ),
+              ),
+            if (!immersive && !listening)
+              if (compact)
+                Positioned(
+                  right: 8,
+                  top: 56,
+                  bottom: 12,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _PostActions(
+                        post: widget.post,
+                        controller: controller,
+                        compact: true,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                Positioned(
+                  right: 8,
+                  bottom: 28,
+                  child: _PostActions(
+                    post: widget.post,
+                    controller: controller,
+                  ),
+                ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: VideoProgressBar(controller: _controller),
             ),
-          ),
-        // 简介位于进度条之上；进度条单独贴紧视频底边全宽铺开（参考抖音）。
-        if (!listening)
-          Positioned(
-            left: 16,
-            right: immersive ? 16 : 92,
-            bottom: immersive ? 28 : 24,
-            child: _PostCaption(post: widget.post, immersive: immersive),
-          ),
-        if (!immersive && !listening)
-          Positioned(
-            right: 8,
-            bottom: 28,
-            child: _PostActions(post: widget.post, controller: controller),
-          ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: VideoProgressBar(controller: _controller),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
 
 class _PostCaption extends StatelessWidget {
-  const _PostCaption({required this.post, required this.immersive});
+  const _PostCaption({
+    required this.post,
+    required this.immersive,
+    this.compact = false,
+  });
 
   final VideoPost post;
 
   /// 沉浸模式只显示作品标题（描述），隐藏作者、话题、位置和音乐。
   final bool immersive;
 
+  /// 横屏紧凑布局：描述最多两行、话题最多两个，减少遮挡画面。
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     const shadow = [Shadow(color: AppTheme.overlayScrim, blurRadius: 3)];
     final topics = post.hashtags
         .where((tag) => tag.isUsable)
-        .take(4)
+        .take(compact ? 2 : 4)
         .toList(growable: false);
     return DefaultTextStyle.merge(
       style: Theme.of(context).textTheme.bodyMedium!
@@ -216,7 +258,7 @@ class _PostCaption extends StatelessWidget {
           ],
           Text.rich(
             _descriptionText(post.description),
-            maxLines: 3,
+            maxLines: compact ? 2 : 3,
             overflow: TextOverflow.ellipsis,
             style:
                 (immersive
@@ -389,10 +431,17 @@ class _TopicChip extends StatelessWidget {
 }
 
 class _PostActions extends StatelessWidget {
-  const _PostActions({required this.post, required this.controller});
+  const _PostActions({
+    required this.post,
+    required this.controller,
+    this.compact = false,
+  });
 
   final VideoPost post;
   final AppController controller;
+
+  /// 横屏紧凑布局：头像与按钮更小、间距更紧，保证整列能放进矮屏。
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -416,12 +465,15 @@ class _PostActions extends StatelessWidget {
                   shape: BoxShape.circle,
                   border: Border.all(color: AppTheme.onOverlay, width: 2),
                 ),
-                child: NetworkAvatar(url: post.author.avatarUrl, size: 48),
+                child: NetworkAvatar(
+                  url: post.author.avatarUrl,
+                  size: compact ? 38 : 48,
+                ),
               ),
             ),
             if (post.author.isUsable)
               Positioned(
-                bottom: -11,
+                bottom: compact ? -10 : -11,
                 child: Material(
                   color: following ? AppTheme.onOverlay : AppTheme.like,
                   shape: const CircleBorder(),
@@ -429,11 +481,11 @@ class _PostActions extends StatelessWidget {
                     onTap: () => _toggleFollow(context),
                     customBorder: const CircleBorder(),
                     child: SizedBox(
-                      width: 23,
-                      height: 23,
+                      width: compact ? 20 : 23,
+                      height: compact ? 20 : 23,
                       child: Icon(
                         following ? Icons.check : Icons.add,
-                        size: 17,
+                        size: compact ? 15 : 17,
                         color: following ? AppTheme.like : AppTheme.onOverlay,
                       ),
                     ),
@@ -442,35 +494,40 @@ class _PostActions extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 23),
+        SizedBox(height: compact ? 19 : 23),
         _ActionButton(
           icon: liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
           label: formatCount(controller.likeCountOf(post)),
           color: liked ? AppTheme.like : AppTheme.onOverlay,
+          compact: compact,
           onTap: () => _toggleLike(context),
         ),
         _ActionButton(
           icon: Icons.chat_bubble_rounded,
           label: formatCount(post.commentCount),
+          compact: compact,
           onTap: () => showCommentsSheet(context, post),
         ),
         _ActionButton(
           icon: saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
           label: saved ? '已收藏' : formatCount(controller.collectCountOf(post)),
           color: saved ? AppTheme.collect : AppTheme.onOverlay,
+          compact: compact,
           onTap: () => _toggleSave(context),
         ),
         _ActionButton(
           icon: Icons.share_rounded,
           label: formatCount(post.shareCount),
+          compact: compact,
           onTap: () => _sharePost(context),
         ),
         _ActionButton(
           icon: Icons.more_horiz_rounded,
           label: '更多',
+          compact: compact,
           onTap: () => _showMore(context),
         ),
-        const SizedBox(height: 2),
+        SizedBox(height: compact ? 0 : 2),
       ],
     );
   }
@@ -1015,17 +1072,19 @@ class _ActionButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.color = AppTheme.onOverlay,
+    this.compact = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final Color color;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: compact ? 4 : 12),
       child: Column(
         children: [
           IconButton.filledTonal(
@@ -1033,7 +1092,9 @@ class _ActionButton extends StatelessWidget {
             style: IconButton.styleFrom(
               backgroundColor: AppTheme.overlaySurface,
               foregroundColor: color,
-              minimumSize: const Size(44, 44),
+              minimumSize: Size.square(compact ? 36 : 44),
+              padding: compact ? const EdgeInsets.all(6) : null,
+              tapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
             ),
             icon: AnimatedSwitcher(
               duration: const Duration(milliseconds: 180),
@@ -1043,15 +1104,16 @@ class _ActionButton extends StatelessWidget {
                 icon,
                 key: ValueKey<IconData>(icon),
                 color: color,
-                size: 24,
+                size: compact ? 20 : 24,
               ),
             ),
           ),
-          const SizedBox(height: 2),
+          SizedBox(height: compact ? 1 : 2),
           Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: AppTheme.onOverlay,
+              fontSize: compact ? 10 : null,
               shadows: const [
                 Shadow(color: AppTheme.overlayScrim, blurRadius: 3),
               ],

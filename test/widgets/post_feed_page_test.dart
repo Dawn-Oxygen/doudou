@@ -512,4 +512,31 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
   });
+
+  testWidgets('横屏矮视口下采用紧凑布局，操作列缩放到可用高度内', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await _pump(tester, immersive: false);
+
+    expect(tester.getSize(find.byType(PostFeedPage)), const Size(800, 400));
+    final more = tester.getRect(find.text('更多'));
+    expect(more.bottom, lessThanOrEqualTo(400));
+    expect(more.right, lessThanOrEqualTo(800));
+    expect(
+      find.descendant(
+        of: find.byType(PostFeedPage),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is FittedBox && widget.fit == BoxFit.scaleDown,
+        ),
+      ),
+      findsOneWidget,
+    );
+    final caption = tester.getRect(
+      find.textContaining('沉浸模式只保留这段标题', findRichText: true),
+    );
+    expect(caption.right, lessThan(800 * .6));
+    expect(tester.takeException(), isNull);
+  });
 }

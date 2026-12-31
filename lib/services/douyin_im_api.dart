@@ -364,6 +364,21 @@ class DouyinImApi {
     return _sendContent(content, conversation, msgType: 5);
   }
 
+  /// 发送收藏表情或热门 GIF（消息类型 5，`aweType=501`）。
+  Future<BigInt> sendSticker(
+    DouyinSticker sticker,
+    ImConversation conversation,
+  ) {
+    if (!sticker.isUsable) {
+      throw const DouyinImException('STICKER_INVALID', '表情数据不完整，无法发送');
+    }
+    return _sendContent(
+      jsonEncode(sticker.toMessageContent()),
+      conversation,
+      msgType: 5,
+    );
+  }
+
   /// 转发作品为私信卡片：视频用消息类型 8（`aweType=800`），图文用 77。
   ///
   /// 卡片字段对齐网页分享面板发出的内容（cover_url / content_thumb 的

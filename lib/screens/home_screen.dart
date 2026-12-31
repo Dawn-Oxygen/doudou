@@ -187,7 +187,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 preloader: _preloader,
               ),
             ),
-          if (controller.preferences.immersiveMode)
+          if (controller.preferences.immersiveMode || controller.videoLandscape)
             _buildImmersiveExit(controller)
           else
             _buildHeader(controller),
@@ -214,8 +214,9 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  /// 沉浸模式只保留视频标题；这里提供唯一的退出入口。
+  /// 沉浸模式 / 横屏全屏只保留视频画面；这里提供唯一的退出入口。
   Widget _buildImmersiveExit(AppController controller) {
+    final landscape = controller.videoLandscape;
     return Positioned(
       top: 0,
       right: 0,
@@ -223,10 +224,16 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Padding(
           padding: const EdgeInsets.all(8),
           child: IconButton.filledTonal(
-            onPressed: () => controller.updatePreferences(
-              controller.preferences.copyWith(immersiveMode: false),
-            ),
-            tooltip: '退出沉浸模式',
+            onPressed: () {
+              if (landscape) {
+                unawaited(controller.setVideoLandscape(false));
+              } else {
+                controller.updatePreferences(
+                  controller.preferences.copyWith(immersiveMode: false),
+                );
+              }
+            },
+            tooltip: landscape ? '退出横屏全屏' : '退出沉浸模式',
             style: IconButton.styleFrom(
               backgroundColor: AppTheme.overlaySurface,
               foregroundColor: AppTheme.onOverlay,

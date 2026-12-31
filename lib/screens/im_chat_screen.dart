@@ -8,11 +8,12 @@ import '../models/danmaku.dart';
 import '../models/im_models.dart';
 import '../models/video_post.dart';
 import '../services/douyin_im_api.dart';
+import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
-import '../widgets/douyin_emoji_picker.dart';
 import '../widgets/douyin_emoji_text.dart';
+import '../widgets/im_emoji_panel.dart';
 import '../widgets/ui_kit.dart';
 import 'author_screen.dart';
 import 'video_feed_screen.dart';
@@ -47,6 +48,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
   final _messages = <ImMessage>[];
   late ImConversation _conversation = widget.conversation;
   VideoAuthor? _peer;
+  String _selfAvatar = '';
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = false;
@@ -54,11 +56,18 @@ class _ImChatScreenState extends State<ImChatScreen> {
   BigInt _next = BigInt.zero;
   String? _error;
   bool _emojiOpen = false;
+  ImEmojiTab _emojiTab = ImEmojiTab.interactive;
   List<DouyinEmoji> _emojis = const [];
   List<DouyinDynamicEmoji> _dynamicEmojis = const [];
   Map<String, String> _emojiUrls = const {};
   String? _emojiError;
   bool _emojiLoading = false;
+  List<DouyinSticker> _favoriteStickers = const [];
+  List<DouyinSticker> _gifStickers = const [];
+  bool _favoriteLoading = false;
+  bool _gifLoading = false;
+  String? _favoriteError;
+  String? _gifError;
 
   @override
   void initState() {
@@ -67,6 +76,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
     _focus.addListener(_onFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadPeer();
+      _loadSelf();
       _load();
       _loadEmojis();
     });
@@ -122,22 +132,107 @@ class _ImChatScreenState extends State<ImChatScreen> {
     }
   }
 
-  void _toggleEmoji() {
-    final opening = !_emojiOpen;
-    setState(() => _emojiOpen = opening);
+  Future<void> _loadFavorites({bool force = false}) async {
+    if (_favoriteLoading) return;
+    if (_favoriteStickers.isNotEmpty && !force) return;
+    setState(() {
+      _favoriteLoading = true;
+      _favoriteError = null;
+    });
+    try {
+      final page = await AppScope.of(context).api.fetchFavoriteStickers();
+      if (!mounted) return;
+      setState(() {
+        _favoriteStickers = page.items;
+        _favoriteError = null;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(
+        () =>
+            _favoriteError = error.message.isEmpty ? '收藏表情加载失败' : error.message,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _favoriteError = '收藏表情加载失败');
+    } finally {
+      if (mounted) setState(() => _favoriteLoading = false);
+    }
+  }
+
+  Future<void> _loadGifs({bool force = false}) async {
+    if (_gifLoading) return;
+    if (_gifStickers.isNotEmpty && !force) return;
+    setState(() {
+      _gifLoading = true;
+      _gifError = null;
+    });
+    try {
+      final items = await AppScope.of(context).api.fetchTrendingStickers();
+      if (!mounted) return;
+      setState(() {
+        _gifStickers = items;
+        _gifError = null;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _gifError = error.message.isEmpty ? 'GIF 表情加载失败' : error.message,
+      );
+    } catch (_) {
+      if (mounted) setState(() => _gifError = 'GIF 表情加载失败');
+    } finally {
+      if (mounted) setState(() => _gifLoading = false);
+    }
+  }
+
+  void _ensureTabData(ImEmojiTab tab) {
+    switch (tab) {
+      case ImEmojiTab.interactive:
+      case ImEmojiTab.emoji:
+        if (_emojis.isEmpty && _dynamicEmojis.isEmpty) {
+          unawaited(_loadEmojis(force: true));
+        }
+      case ImEmojiTab.favorites:
+        if (_favoriteStickers.isEmpty) unawaited(_loadFavorites());
+      case ImEmojiTab.gif:
+        if (_gifStickers.isEmpty) unawaited(_loadGifs());
+    }
+  }
+
+  void _toggleEmoji([ImEmojiTab? tab]) {
+    final opening = !_emojiOpen || (tab != null && _emojiTab != tab);
     if (opening) {
+      setState(() {
+        _emojiOpen = true;
+        if (tab != null) _emojiTab = tab;
+      });
       _focus.unfocus();
-      if (_emojis.isEmpty && _dynamicEmojis.isEmpty) {
-        unawaited(_loadEmojis(force: true));
-      }
+      _ensureTabData(_emojiTab);
     } else {
+      setState(() => _emojiOpen = false);
       _focus.requestFocus();
     }
+  }
+
+  void _onEmojiTabChanged(ImEmojiTab tab) {
+    if (_emojiTab == tab) return;
+    setState(() => _emojiTab = tab);
+    _ensureTabData(tab);
   }
 
   void _retryEmojis() {
     setState(() => _emojiError = null);
     unawaited(_loadEmojis(force: true));
+  }
+
+  void _retryFavorites() {
+    setState(() => _favoriteError = null);
+    unawaited(_loadFavorites(force: true));
+  }
+
+  void _retryGifs() {
+    setState(() => _gifError = null);
+    unawaited(_loadGifs(force: true));
   }
 
   /// 在光标处插入官方表情文本，未聚焦时追加到末尾。
@@ -168,6 +263,16 @@ class _ImChatScreenState extends State<ImChatScreen> {
       });
     } catch (_) {
       // 头像昵称只是辅助信息，失败时保留会话原值。
+    }
+  }
+
+  Future<void> _loadSelf() async {
+    try {
+      final author = await AppScope.of(context).api.fetchSelfProfile();
+      if (!mounted || author.avatarUrl.isEmpty) return;
+      setState(() => _selfAvatar = author.avatarUrl);
+    } catch (_) {
+      // 自己的头像只用于气泡旁装饰，失败时退回占位头像。
     }
   }
 
@@ -309,6 +414,16 @@ class _ImChatScreenState extends State<ImChatScreen> {
     );
   }
 
+  /// 收藏表情 / 热门 GIF 直接以表情消息（类型 5、aweType 501）发送。
+  Future<void> _sendSticker(DouyinSticker sticker) async {
+    if (_sending) return;
+    await _sendMessage(
+      type: 5,
+      content: sticker.toMessageContent(),
+      send: (controller) => controller.im.sendSticker(sticker, _conversation),
+    );
+  }
+
   Future<void> _sendMessage({
     required int type,
     required Map<String, Object?> content,
@@ -327,7 +442,6 @@ class _ImChatScreenState extends State<ImChatScreen> {
     setState(() {
       _sending = true;
       _messages.insert(0, optimistic);
-      _emojiOpen = false;
     });
     _scrollToLatest();
     try {
@@ -421,22 +535,152 @@ class _ImChatScreenState extends State<ImChatScreen> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Scaffold(
+      backgroundColor: colors.surface,
       appBar: AppBar(
         titleSpacing: 0,
+        backgroundColor: colors.surface,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
         title: _buildChatHeader(colors),
         actions: [
           IconButton(
-            onPressed: _loading ? null : _load,
-            tooltip: '刷新聊天记录',
-            icon: const Icon(Icons.refresh_rounded),
+            key: const ValueKey('im_chat_more'),
+            onPressed: _showChatMenu,
+            tooltip: '更多',
+            icon: const Icon(Icons.more_horiz_rounded),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(child: _buildMessages(colors)),
-          const Divider(height: 1),
-          _buildComposer(colors),
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Expanded(child: _buildMessages(colors)),
+            _buildComposer(colors),
+            if (_emojiOpen)
+              ImEmojiPanel(
+                tab: _emojiTab,
+                onTabChanged: _onEmojiTabChanged,
+                interactive: _dynamicEmojis,
+                emojis: _emojis,
+                favorites: _favoriteStickers,
+                gifs: _gifStickers,
+                emojisLoading: _emojiLoading,
+                emojisError: _emojiError,
+                favoritesLoading: _favoriteLoading,
+                favoritesError: _favoriteError,
+                gifsLoading: _gifLoading,
+                gifsError: _gifError,
+                onInteractiveSelected: (emoji) =>
+                    unawaited(_sendDynamicEmoji(emoji)),
+                onEmojiSelected: _insertEmoji,
+                onFavoriteSelected: (sticker) =>
+                    unawaited(_sendSticker(sticker)),
+                onGifSelected: (sticker) => unawaited(_sendSticker(sticker)),
+                onRetryEmojis: _retryEmojis,
+                onRetryFavorites: _retryFavorites,
+                onRetryGifs: _retryGifs,
+                height: (MediaQuery.sizeOf(context).height * .42).clamp(
+                  220.0,
+                  320.0,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showChatMenu() async {
+    final colors = Theme.of(context).colorScheme;
+    var conversation = _conversation;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: colors.surfaceContainerLow,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          Future<void> update({bool? muted, bool? pinned}) async {
+            final next = conversation.copyWith(muted: muted, pinned: pinned);
+            setSheetState(() => conversation = next);
+            if (mounted) setState(() => _conversation = next);
+            final controller = AppScope.of(context);
+            if (muted != null) {
+              await controller.setConversationMuted(next, muted);
+            }
+            if (pinned != null) {
+              await controller.setConversationPinned(next, pinned);
+            }
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ChatMenuCard(
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          key: const ValueKey('im_menu_mute'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                          ),
+                          title: const Text('消息免打扰'),
+                          value: conversation.muted,
+                          onChanged: (value) => unawaited(update(muted: value)),
+                        ),
+                        const Divider(height: 1, indent: 16, endIndent: 16),
+                        SwitchListTile(
+                          key: const ValueKey('im_menu_pin'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                          ),
+                          title: const Text('置顶聊天'),
+                          value: conversation.pinned,
+                          onChanged: (value) =>
+                              unawaited(update(pinned: value)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _ChatMenuCard(
+                    child: ListTile(
+                      key: const ValueKey('im_menu_report'),
+                      title: const Text('举报'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        unawaited(_showReportDialog());
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showReportDialog() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.flag_outlined),
+        title: const Text('举报该会话'),
+        content: const Text(
+          '当前版本只能查看聊天记录，暂不支持在应用内提交举报。请在抖音 App 中打开该会话，通过右上角菜单完成举报。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
+          ),
         ],
       ),
     );
@@ -445,46 +689,31 @@ class _ImChatScreenState extends State<ImChatScreen> {
   Widget _buildChatHeader(ColorScheme colors) {
     final canOpenProfile =
         !_conversation.isGroup && _conversation.peerSecUid.isNotEmpty;
-    final header = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          NetworkAvatar(url: _avatar, size: 36),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  _title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                Text(
-                  _conversation.isGroup
-                      ? '群聊 · ${_conversation.participants.length} 人'
-                      : canOpenProfile
-                      ? '抖音私信 · 点按查看主页'
-                      : '抖音私信',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
+    final header = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        NetworkAvatar(url: _avatar, size: 32),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Text(
+            _title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium,
           ),
-        ],
-      ),
+        ),
+      ],
     );
     if (!canOpenProfile) return header;
     return Tooltip(
       message: '查看对方主页',
       child: InkWell(
         onTap: _openPeerProfile,
-        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
-        child: header,
+        borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: header,
+        ),
       ),
     );
   }
@@ -518,10 +747,18 @@ class _ImChatScreenState extends State<ImChatScreen> {
         ],
       );
     }
+    final me = AppScope.of(context).im.myUid;
+    // 已读回执只标在最新一条自己发出的消息下（与抖音一致）。
+    final newestMineIndex = _messages.indexWhere(
+      (item) =>
+          item.serverId > BigInt.zero &&
+          item.sender > BigInt.zero &&
+          item.sender == me,
+    );
     return ListView.builder(
       controller: _scroll,
       reverse: true,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
       itemCount: _messages.length + (_loadingMore ? 1 : 0),
       itemBuilder: (context, index) {
         if (index >= _messages.length) {
@@ -543,18 +780,19 @@ class _ImChatScreenState extends State<ImChatScreen> {
         final showTime =
             older == null ||
             (message.createdMs - older.createdMs).abs() > 5 * 60 * 1000;
+        final mine = message.sender > BigInt.zero && message.sender == me;
         return Column(
           children: [
             if (showTime) _TimeDivider(message: message),
             _MessageBubble(
               message: message,
-              mine:
-                  message.sender > BigInt.zero &&
-                  message.sender == AppScope.of(context).im.myUid,
+              mine: mine,
               peerName: _title,
               peerAvatar: _avatar,
+              selfAvatar: _selfAvatar,
               emojis: _emojiUrls,
               onOpenVideo: (itemId) => _openVideo(context, itemId),
+              showReadReceipt: index == newestMineIndex,
             ),
           ],
         );
@@ -563,85 +801,94 @@ class _ImChatScreenState extends State<ImChatScreen> {
   }
 
   Widget _buildComposer(ColorScheme colors) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          12,
-          8,
-          12,
-          8 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_emojiOpen)
-              DouyinEmojiPanel(
-                emojis: _emojis,
-                dynamicEmojis: _dynamicEmojis,
-                error: _emojiError,
-                onSelected: _insertEmoji,
-                onDynamicSelected: _sendDynamicEmoji,
-                onRetry: _retryEmojis,
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Expanded(
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.fromLTRB(16, 2, 2, 2),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(AppTheme.radiusPill),
               ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                IconButton(
-                  onPressed: _toggleEmoji,
-                  tooltip: _emojiOpen ? '键盘' : '表情',
-                  icon: Icon(
-                    _emojiOpen
-                        ? Icons.keyboard_rounded
-                        : Icons.emoji_emotions_outlined,
-                  ),
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _input,
-                    focusNode: _focus,
-                    minLines: 1,
-                    maxLines: 4,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _send(),
-                    decoration: const InputDecoration(
-                      hintText: '发一条私信…',
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      focusNode: _focus,
+                      minLines: 1,
+                      maxLines: 4,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      style: theme.textTheme.bodyLarge,
+                      decoration: InputDecoration(
+                        hintText: '发送消息',
+                        hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                        isDense: true,
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                IconButton.filled(
-                  onPressed: _sending ? null : _send,
-                  tooltip: '发送',
-                  icon: _sending
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colors.onPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.send_rounded),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '私信发送依赖抖音设备票据；若提示未授权，请在抖音 App 内完成一次私信后再试。',
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: colors.onSurfaceVariant, height: 1.4),
+                  IconButton(
+                    key: const ValueKey('im_emoji_sticker_button'),
+                    onPressed: () => _toggleEmoji(ImEmojiTab.favorites),
+                    tooltip: '收藏表情',
+                    visualDensity: VisualDensity.compact,
+                    color: colors.onSurfaceVariant,
+                    icon: const Icon(Icons.collections_bookmark_outlined),
+                  ),
+                  IconButton(
+                    key: const ValueKey('im_emoji_button'),
+                    onPressed: () => _toggleEmoji(ImEmojiTab.interactive),
+                    tooltip: _emojiOpen ? '收起表情' : '表情',
+                    visualDensity: VisualDensity.compact,
+                    color: colors.onSurfaceVariant,
+                    icon: Icon(
+                      _emojiOpen ? Icons.keyboard_rounded : Icons.mood_outlined,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          IconButton.filled(
+            onPressed: _sending ? null : _send,
+            tooltip: '发送',
+            style: IconButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+              disabledBackgroundColor: colors.surfaceContainerHighest,
+              disabledForegroundColor: colors.onSurfaceVariant,
+            ),
+            icon: _sending
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.onPrimary,
+                    ),
+                  )
+                : const Icon(Icons.arrow_upward_rounded),
+          ),
+        ],
       ),
     );
   }
@@ -671,20 +918,44 @@ class _TimeDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final date = message.createdAt;
-    final now = DateTime.now();
-    final sameDay =
-        date.year == now.year && date.month == now.month && date.day == now.day;
-    final label = sameDay
-        ? '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}'
-        : '${date.month}/${date.day} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Text(
-        label,
+        _formatChatTime(message.createdAt),
         style: Theme.of(context).textTheme.labelSmall
             ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
+    );
+  }
+}
+
+String _formatChatTime(DateTime date) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(date.year, date.month, date.day);
+  final diff = today.difference(day).inDays;
+  final time =
+      '${date.hour.toString().padLeft(2, '0')}:'
+      '${date.minute.toString().padLeft(2, '0')}';
+  if (diff == 0) return time;
+  if (diff == 1) return '昨天 $time';
+  if (date.year == now.year) return '${date.month}月${date.day}日 $time';
+  return '${date.year}年${date.month}月${date.day}日 $time';
+}
+
+class _ChatMenuCard extends StatelessWidget {
+  const _ChatMenuCard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainerLowest,
+      borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
+      clipBehavior: Clip.antiAlias,
+      child: child,
     );
   }
 }
@@ -695,20 +966,25 @@ class _MessageBubble extends StatelessWidget {
     required this.mine,
     required this.peerName,
     required this.peerAvatar,
+    required this.selfAvatar,
     required this.emojis,
     required this.onOpenVideo,
+    this.showReadReceipt = false,
   });
 
   final ImMessage message;
   final bool mine;
   final String peerName;
   final String peerAvatar;
+  final String selfAvatar;
   final Map<String, String> emojis;
   final ValueChanged<String> onOpenVideo;
+  final bool showReadReceipt;
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final body = message.body;
     if (body is ImSystemBody) {
       return Padding(
@@ -723,8 +999,10 @@ class _MessageBubble extends StatelessWidget {
             child: Text(
               body.text,
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(color: colors.onSurfaceVariant, height: 1.4),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                height: 1.4,
+              ),
             ),
           ),
         ),
@@ -734,19 +1012,24 @@ class _MessageBubble extends StatelessWidget {
         ? colors.primaryContainer
         : colors.surfaceContainerHigh;
     final textColor = mine ? colors.onPrimaryContainer : colors.onSurface;
+    final isSticker = body is ImStickerBody;
+    final isCard = body is ImImageBody || body is ImVideoBody;
     final child = switch (body) {
       ImTextBody(:final text) => DouyinEmojiText(
         text: text,
         emojis: emojis,
-        style: Theme.of(context).textTheme.bodyLarge
-            ?.copyWith(height: 1.5, color: textColor),
+        style: theme.textTheme.bodyLarge?.copyWith(
+          height: 1.45,
+          color: textColor,
+        ),
       ),
       ImStickerBody(:final url) =>
         url.isEmpty
             ? Text('[表情]', style: TextStyle(color: textColor))
             : Image.network(
                 url,
-                width: 110,
+                width: 118,
+                height: 118,
                 fit: BoxFit.contain,
                 errorBuilder: (_, _, _) =>
                     Text('[表情]', style: TextStyle(color: textColor)),
@@ -758,7 +1041,7 @@ class _MessageBubble extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                 child: Image.network(
                   url,
-                  width: 180,
+                  width: 190,
                   fit: BoxFit.cover,
                   errorBuilder: (_, _, _) =>
                       Text('[图片]', style: TextStyle(color: textColor)),
@@ -768,7 +1051,7 @@ class _MessageBubble extends StatelessWidget {
         onTap: () => onOpenVideo(itemId),
         borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
         child: SizedBox(
-          width: 180,
+          width: 190,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -791,8 +1074,7 @@ class _MessageBubble extends StatelessWidget {
                   title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(color: textColor),
+                  style: theme.textTheme.bodyMedium?.copyWith(color: textColor),
                 ),
               ],
             ],
@@ -805,52 +1087,83 @@ class _MessageBubble extends StatelessWidget {
       ),
       _ => Text('[消息]', style: TextStyle(color: textColor)),
     };
+
+    final Widget avatarWidget;
+    if (!mine || selfAvatar.isNotEmpty) {
+      avatarWidget = NetworkAvatar(
+        url: mine ? selfAvatar : peerAvatar,
+        size: 34,
+      );
+    } else {
+      avatarWidget = CircleAvatar(
+        radius: 17,
+        backgroundColor: colors.primaryContainer,
+        child: Icon(
+          Icons.person_rounded,
+          size: 19,
+          color: colors.onPrimaryContainer,
+        ),
+      );
+    }
+
+    final content = isSticker
+        ? child
+        : Container(
+            constraints: const BoxConstraints(maxWidth: 420),
+            padding: isCard
+                ? const EdgeInsets.all(6)
+                : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: bubbleColor,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(18),
+                topRight: const Radius.circular(18),
+                bottomLeft: Radius.circular(mine ? 18 : 6),
+                bottomRight: Radius.circular(mine ? 6 : 18),
+              ),
+            ),
+            child: child,
+          );
+
+    final row = Row(
+      mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!mine) ...[avatarWidget, const SizedBox(width: 8)],
+        Flexible(child: content),
+        if (mine) ...[const SizedBox(width: 8), avatarWidget],
+      ],
+    );
+
+    if (!showReadReceipt) {
+      return Padding(
+        padding: EdgeInsets.symmetric(vertical: isSticker ? 6 : 5),
+        child: row,
+      );
+    }
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        mainAxisAlignment: mine
-            ? MainAxisAlignment.end
-            : MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.only(top: 5, bottom: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!mine) ...[
-            NetworkAvatar(url: peerAvatar, size: 34),
-            const SizedBox(width: 8),
-          ],
-          Flexible(
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 420),
-              padding: body is ImImageBody || body is ImVideoBody
-                  ? const EdgeInsets.all(8)
-                  : const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(AppTheme.radiusLarge),
-                  topRight: const Radius.circular(AppTheme.radiusLarge),
-                  bottomLeft: Radius.circular(
-                    mine ? AppTheme.radiusLarge : AppTheme.radiusXSmall,
-                  ),
-                  bottomRight: Radius.circular(
-                    mine ? AppTheme.radiusXSmall : AppTheme.radiusLarge,
+          row,
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                NetworkAvatar(url: peerAvatar, size: 14),
+                const SizedBox(width: 4),
+                Text(
+                  '已读',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
-              ),
-              child: child,
+              ],
             ),
           ),
-          if (mine) ...[
-            const SizedBox(width: 8),
-            CircleAvatar(
-              radius: 17,
-              backgroundColor: colors.primary,
-              child: Icon(
-                Icons.person_rounded,
-                size: 19,
-                color: colors.onPrimary,
-              ),
-            ),
-          ],
         ],
       ),
     );

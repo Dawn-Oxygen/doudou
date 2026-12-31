@@ -450,6 +450,44 @@ void main() {
     expect(controller.conversations.single.unread, 3);
   });
 
+  test('会话免打扰与置顶覆盖服务端值，置顶排前且重启后保留', () async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final conversations = <ImConversation>[
+      ImConversation(id: 'a', shortId: BigInt.one, type: 1, name: '甲'),
+      ImConversation(id: 'b', shortId: BigInt.two, type: 1, name: '乙'),
+    ];
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: _FakeIm(conversations),
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    await controller.loadConversations();
+    expect(controller.conversations.map((item) => item.id), ['a', 'b']);
+
+    await controller.setConversationPinned(controller.conversations[1], true);
+    expect(controller.conversations.map((item) => item.id), ['b', 'a']);
+    expect(controller.conversations.first.pinned, isTrue);
+    await controller.setConversationMuted(controller.conversations.first, true);
+
+    final restarted = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: _FakeIm(conversations),
+    );
+    addTearDown(restarted.dispose);
+    await restarted.init();
+    await restarted.loadConversations();
+    expect(restarted.conversations.map((item) => item.id), ['b', 'a']);
+    expect(restarted.conversations.first.pinned, isTrue);
+    expect(restarted.conversations.first.muted, isTrue);
+  });
+
   test('折叠群聊单独加载并统计未读', () async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',

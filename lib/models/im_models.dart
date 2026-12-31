@@ -370,6 +370,181 @@ class DouyinDynamicEmoji {
   }
 }
 
+/// 私信「收藏表情 / GIF 表情」分页。
+class DouyinStickerPage {
+  const DouyinStickerPage({
+    required this.items,
+    required this.nextCursor,
+    required this.hasMore,
+  });
+
+  final List<DouyinSticker> items;
+  final int nextCursor;
+  final bool hasMore;
+}
+
+/// 私信里的收藏表情（`aweType=501`）或热门 GIF（`single_hey_can_id`）。
+///
+/// 字段参考 MyDouyin `internal/dy/im_sticker.go`：收藏来自
+/// `im/resource/list/aggregation/`，GIF 来自 `im/resources/emoticon/trending`；
+/// 发送时都是消息类型 5、内容里带 `url`（`{uri, url_list}`）与 `aweType=501`。
+class DouyinSticker {
+  const DouyinSticker({
+    required this.name,
+    required this.kind,
+    this.id,
+    this.gifId,
+    this.packageId,
+    this.idStr = '',
+    this.animateType = '',
+    this.resourceType = 0,
+    this.width = 0,
+    this.height = 0,
+    this.animatedUri = '',
+    this.animatedUrls = const [],
+    this.staticUri = '',
+    this.staticUrls = const [],
+    this.outcomes = const [],
+  });
+
+  final String name;
+  final DouyinStickerKind kind;
+
+  /// 服务端原始 ID（可能是数字或字符串），发送时原样回传。
+  final Object? id;
+  final Object? gifId;
+  final Object? packageId;
+  final String idStr;
+  final String animateType;
+  final int resourceType;
+  final int width;
+  final int height;
+  final String animatedUri;
+  final List<String> animatedUrls;
+  final String staticUri;
+  final List<String> staticUrls;
+
+  /// 互动表情（骰子 / 猜拳）可能一次返回多个结果图。
+  final List<String> outcomes;
+
+  bool get isUsable => name.isNotEmpty && previewUrl.isNotEmpty;
+
+  String get previewUrl {
+    for (final url in [...animatedUrls, ...staticUrls]) {
+      if (url.startsWith('http')) return url;
+    }
+    for (final uri in [animatedUri, staticUri]) {
+      if (uri.startsWith('http')) return uri;
+    }
+    return outcomes.isNotEmpty ? outcomes.first : '';
+  }
+
+  /// 生成 `/v1/message/send`（消息类型 5）的 content JSON。
+  Map<String, Object?> toMessageContent() {
+    final useAnimated = animatedUrls.isNotEmpty || animatedUri.isNotEmpty;
+    final uri = useAnimated ? animatedUri : staticUri;
+    final urls = useAnimated ? animatedUrls : staticUrls;
+    final rawId = kind == DouyinStickerKind.gif ? (gifId ?? id) : id;
+    final imageId = rawId is num || rawId is String ? rawId : 0;
+    return {
+      'display_name': name,
+      'height': height,
+      'width': width,
+      'image_id': imageId,
+      'image_type': animateType,
+      'package_id': _stickerIdValue(packageId),
+      'show_notice': false,
+      'resource_type': resourceType,
+      'updateConversationTime': true,
+      'createdAt': 0,
+      'is_card': false,
+      'msgHint': '',
+      'aweType': 501,
+      'url': {'uri': uri, 'url_list': urls},
+    };
+  }
+
+  static Object? _stickerIdValue(Object? value) {
+    if (value is num || value is String) return value;
+    return 0;
+  }
+
+  static DouyinSticker? tryParse(
+    dynamic raw, {
+    required DouyinStickerKind kind,
+  }) {
+    final map = _mapOf(raw);
+    final name = (_string(map['display_name']) ?? _string(map['name']) ?? '')
+        .trim();
+    if (name.isEmpty) return null;
+    final animated = _stickerUrlOf(map['animate_url']);
+    final stat = _stickerUrlOf(map['static_url']);
+    if (animated.urls.isEmpty &&
+        animated.uri.isEmpty &&
+        stat.urls.isEmpty &&
+        stat.uri.isEmpty) {
+      return null;
+    }
+    final outcomes = <String>[];
+    final rawOutcomes = map['static_url_list'];
+    if (rawOutcomes is List) {
+      for (final item in rawOutcomes) {
+        final urls = _stickerUrlOf(item);
+        final url = urls.urls.isNotEmpty ? urls.urls.first : urls.uri;
+        if (url.isNotEmpty) outcomes.add(url);
+      }
+    }
+    var idStr = _string(map['id_str']) ?? '';
+    if (idStr.isEmpty) idStr = _text(map['id']);
+    return DouyinSticker(
+      name: name,
+      kind: kind,
+      id: map['id'],
+      gifId: map['single_hey_can_id'],
+      packageId: map['origin_package_id'],
+      idStr: idStr,
+      animateType: _string(map['animate_type']) ?? '',
+      resourceType: _int(map['resource_type']),
+      width: _int(map['width']),
+      height: _int(map['height']),
+      animatedUri: animated.uri,
+      animatedUrls: animated.urls,
+      staticUri: stat.uri,
+      staticUrls: stat.urls,
+      outcomes: outcomes,
+    );
+  }
+
+  /// 兼容两种表情地址写法：纯字符串，或 `{uri, url_list}`。
+  static _StickerUrl _stickerUrlOf(Object? raw) {
+    if (raw is String && raw.isNotEmpty) {
+      return _StickerUrl(uri: raw, urls: [raw]);
+    }
+    if (raw is Map) {
+      final uri = _text(raw['uri']);
+      final urls = <String>[];
+      final list = raw['url_list'];
+      if (list is List) {
+        for (final item in list) {
+          if (item is String && item.isNotEmpty) urls.add(item);
+        }
+      }
+      if (uri.isNotEmpty && urls.isEmpty) urls.add(uri);
+      return _StickerUrl(uri: uri, urls: urls);
+    }
+    return const _StickerUrl();
+  }
+}
+
+class _StickerUrl {
+  const _StickerUrl({this.uri = '', this.urls = const []});
+
+  final String uri;
+  final List<String> urls;
+}
+
+enum DouyinStickerKind { favorite, gif }
+
 /// 抖音私信消息。
 class ImMessage {
   ImMessage({

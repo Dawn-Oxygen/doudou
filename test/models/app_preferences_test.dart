@@ -133,6 +133,14 @@ void main() {
         ),
         BoxFit.cover,
       );
+      // 横屏看竖屏视频：完整显示整条画面，不把上下裁掉。
+      expect(
+        VideoFit.adaptive.resolve(
+          videoSize: portraitVideo,
+          viewportSize: landscapeWindow,
+        ),
+        BoxFit.contain,
+      );
       expect(
         VideoFit.contain.resolve(
           videoSize: landscapeVideo,

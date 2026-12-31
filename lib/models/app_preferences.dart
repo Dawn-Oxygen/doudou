@@ -46,14 +46,15 @@ enum VideoFit {
 
   /// 计算实际填充方式。
   ///
-  /// 智能适配只在「横屏视频 + 竖屏容器」时完整显示，
-  /// 避免手机竖屏把横屏画面放大后裁掉大半；其余组合保持铺满。
+  /// 智能适配在「视频与容器方向相反」时完整显示，避免放大裁掉大半画面：
+  /// 竖屏容器放横屏视频、横屏容器放竖屏视频（如横屏全屏看竖屏视频）；
+  /// 方向一致时保持铺满。
   BoxFit resolve({required Size videoSize, required Size viewportSize}) {
     if (this == VideoFit.contain) return BoxFit.contain;
     if (this == VideoFit.cover) return BoxFit.cover;
     final landscapeVideo = videoSize.width > videoSize.height;
-    final portraitViewport = viewportSize.width < viewportSize.height;
-    return landscapeVideo && portraitViewport ? BoxFit.contain : BoxFit.cover;
+    final landscapeViewport = viewportSize.width > viewportSize.height;
+    return landscapeVideo != landscapeViewport ? BoxFit.contain : BoxFit.cover;
   }
 }
 

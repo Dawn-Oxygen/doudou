@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:doudou/app.dart';
@@ -229,5 +230,65 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+  });
+
+  group('$DoudouApp 横屏看视频', () {
+    testWidgets('横屏矮窗口在首页收起底部导航，转回竖屏恢复', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 400);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController(
+        api: DouyinWebApi(
+          client: MockClient((_) async => http.Response('{}', 404)),
+        ),
+      );
+      await controller.init();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(DoudouApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+
+      tester.view.physicalSize = const Size(412, 915);
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('横屏全屏模式隐藏顶栏与底部导航，并可从右上角退出', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 915);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      SharedPreferences.setMockInitialValues({});
+      final controller = AppController(
+        api: DouyinWebApi(
+          client: MockClient((_) async => http.Response('{}', 404)),
+        ),
+      );
+      await controller.init();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(DoudouApp(controller: controller));
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationBar), findsOneWidget);
+
+      // 系统方向锁在测试环境里不回包，状态同步更新后直接泵帧。
+      unawaited(controller.setVideoLandscape(true));
+      await tester.pumpAndSettle();
+      expect(controller.videoLandscape, isTrue);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.byIcon(Icons.tune_rounded), findsNothing);
+      expect(find.byTooltip('退出横屏全屏'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('退出横屏全屏'));
+      await tester.pumpAndSettle();
+      expect(controller.videoLandscape, isFalse);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

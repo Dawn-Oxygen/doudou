@@ -2294,6 +2294,116 @@ void main() {
     ]);
   });
 
+  test('读取私信收藏表情与热门 GIF：走 IM 接口并按资源列表解析', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response('', 200, headers: {'set-cookie': 'ttwid=tt'});
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/im/resource/list/aggregation/') {
+        return _json({
+          'status_code': 0,
+          'custom_sticker_page_list': {
+            'resources': [
+              {
+                'stickers': [
+                  {
+                    'display_name': '开心',
+                    'id': 778899,
+                    'id_str': '778899',
+                    'origin_package_id': 55,
+                    'animate_type': 'webp',
+                    'sticker_type': 12,
+                    'resource_type': 2,
+                    'width': 120,
+                    'height': 120,
+                    'static_url': {
+                      'uri': 'static/fav',
+                      'url_list': ['https://example.com/fav.webp'],
+                    },
+                  },
+                  {'display_name': '缺地址', 'id': 777},
+                ],
+              },
+            ],
+            'is_completed': false,
+            'next_cursor': 50,
+          },
+        });
+      }
+      if (request.url.path == '/aweme/v1/web/im/resources/emoticon/trending') {
+        return _json({
+          'status_code': 0,
+          'emoticon_data': {
+            'stickers': [
+              {
+                'display_name': '猫猫',
+                'single_hey_can_id': 13572468,
+                'animate_type': 'gif',
+                'resource_type': 2,
+                'width': 200,
+                'height': 200,
+                'animate_url': {
+                  'uri': 'gif/cat',
+                  'url_list': ['https://example.com/cat.gif'],
+                },
+              },
+            ],
+          },
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+
+    await expectLater(
+      api.fetchFavoriteStickers(),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'LOGIN_REQUIRED',
+        ),
+      ),
+    );
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final page = await api.fetchFavoriteStickers();
+    expect(page.items.map((sticker) => sticker.name), ['开心']);
+    expect(page.items.single.id, 778899);
+    expect(page.items.single.packageId, 55);
+    expect(page.items.single.previewUrl, 'https://example.com/fav.webp');
+    expect(page.hasMore, isTrue);
+    expect(page.nextCursor, 50);
+    final favRequest = captured.firstWhere(
+      (request) =>
+          request.url.path == '/aweme/v1/web/im/resource/list/aggregation/',
+    );
+    expect(favRequest.url.queryParameters['app_id'], '1128');
+    expect(favRequest.url.queryParameters['scenes'], 'CUSTOM_STICKER_PAGE');
+    expect(favRequest.url.queryParameters['custom_cursor'], '0');
+    expect(favRequest.url.queryParameters['custom_page_size'], '50');
+    expect(favRequest.url.queryParameters['source'], 'CUSTOM_STICKER_PAGE');
+    expect(favRequest.url.queryParameters['aid'], '1128');
+
+    final gifs = await api.fetchTrendingStickers();
+    expect(gifs.map((sticker) => sticker.name), ['猫猫']);
+    expect(gifs.single.gifId, 13572468);
+    expect(gifs.single.previewUrl, 'https://example.com/cat.gif');
+    final gifRequest = captured.firstWhere(
+      (request) =>
+          request.url.path == '/aweme/v1/web/im/resources/emoticon/trending',
+    );
+    expect(gifRequest.url.queryParameters['cursor'], '0');
+    expect(gifRequest.url.queryParameters['count'], '50');
+    expect(gifRequest.url.queryParameters['groupId'], '1');
+  });
+
   test('视频分类搜索走 search/item 接口并解析分页票据', () async {
     final captured = <http.Request>[];
     final client = MockClient((request) async {
