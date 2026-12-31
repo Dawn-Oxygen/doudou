@@ -24,7 +24,18 @@ class AppController extends ChangeNotifier {
   }) : api = api ?? DouyinWebApi(),
        // ignore: prefer_initializing_formals
        _im = im,
-       _injectedCoverColors = coverColors;
+       _injectedCoverColors = coverColors {
+    this.api.onUserCookieChanged = _handleRenewedCookie;
+  }
+
+  /// 服务端在响应 Set-Cookie 中续期登录 Cookie 时同步落盘，避免下次重启拿旧会话被踢。
+  void _handleRenewedCookie(String renewed) {
+    if (_userCookie.isEmpty || renewed.isEmpty || renewed == _userCookie) {
+      return;
+    }
+    _userCookie = renewed;
+    unawaited(_preferences?.setString('douyin_cookie', renewed));
+  }
 
   final DouyinWebApi api;
   final DouyinImApi? _im;
@@ -45,6 +56,8 @@ class AppController extends ChangeNotifier {
   String? _liveError;
   bool _conversationsLoaded = false;
   int _unreadMessages = 0;
+  int _unreadNotices = 0;
+  int _noticeGroup = 700;
   final List<VideoPost> _posts = <VideoPost>[];
   final List<VideoPost> _followingPosts = <VideoPost>[];
   final Set<String> _imported = <String>{};
@@ -72,8 +85,10 @@ class AppController extends ChangeNotifier {
   TrendingBoard _trendingBoard = TrendingBoard.empty;
   SharedPreferences? _preferences;
   int _navigationIndex = 0;
+  int _feedResetTick = 0;
   bool _busy = false;
   bool _loadingTrending = false;
+  String? _trendingError;
   bool _loadingFeed = false;
   bool _loadingMoreFeed = false;
   bool _loadingFollowing = false;
@@ -119,9 +134,13 @@ class AppController extends ChangeNotifier {
   String? get followingError => _followingError;
   String? get feedError => _feedError;
   bool get loadingTrending => _loadingTrending;
+  String? get trendingError => _trendingError;
   List<Map<String, dynamic>> get trending => _trendingBoard.hotWords;
   List<Map<String, dynamic>> get risingTrending => _trendingBoard.risingWords;
   int get navigationIndex => _navigationIndex;
+
+  /// 每次导入外部作品后递增，首页据此切回「推荐」并滚到第一条。
+  int get feedResetTick => _feedResetTick;
   String get connectionLabel => _connectionLabel;
   String get baseUrl => api.baseUrl;
   ThemeMode get themeMode => themeModeNotifier.value;
@@ -151,6 +170,8 @@ class AppController extends ChangeNotifier {
   List<DouyinNotice> get notices => List.unmodifiable(_notices);
   bool get loadingNotices => _loadingNotices;
   String? get noticesError => _noticesError;
+  int get unreadNotices => _unreadNotices;
+  int get noticeGroup => _noticeGroup;
   List<LiveRoom> get liveRooms => List.unmodifiable(_liveRooms);
   bool get loadingLive => _loadingLive;
   bool get loadingMoreLive => _loadingMoreLive;
@@ -478,6 +499,21 @@ class AppController extends ChangeNotifier {
     await _preferences?.remove('search_history');
   }
 
+  /// 删除单条搜索历史；删完后同步本地存储。
+  Future<void> removeSearchHistory(String keyword) async {
+    final query = keyword.trim();
+    if (query.isEmpty || !_searchHistory.remove(query)) return;
+    notifyListeners();
+    if (_searchHistory.isEmpty) {
+      await _preferences?.remove('search_history');
+    } else {
+      await _preferences?.setStringList(
+        'search_history',
+        _searchHistory.toList(growable: false),
+      );
+    }
+  }
+
   // ---------- 播放进度记忆 ----------
 
   /// 上次观看到的毫秒位置；没有记录时返回 null。
@@ -624,6 +660,28 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// 打开（或置前）宿主机上的真实抖音窗口，用于扫码登录或在同一环境过滑块验证。
+  Future<bool> openDouyinWindow({String url = 'https://www.douyin.com/'}) {
+    return api.openDouyinPageWindow(url: url);
+  }
+
+  /// 从已打开的抖音窗口同步 Cookie 并完成登录校验。
+  Future<String> syncLoginFromDouyinWindow() async {
+    final cookies = await api.pullPageWindowCookies();
+    final session = cookies['sessionid'] ?? cookies['sessionid_ss'] ?? '';
+    if (session.isEmpty) {
+      throw const DouyinApiException(
+        'NO_SESSION_IN_WINDOW',
+        '抖音窗口里还没有登录凭证，请先在该窗口扫码登录后再点同步',
+      );
+    }
+    final raw = cookies.entries
+        .where((entry) => entry.value.isNotEmpty)
+        .map((entry) => '${entry.key}=${entry.value}')
+        .join('; ');
+    return loginWithCookie(raw);
+  }
+
   Future<void> logout() async {
     api.clearUserCookie();
     _userCookie = '';
@@ -639,6 +697,8 @@ class AppController extends ChangeNotifier {
     _conversationsError = null;
     _noticesError = null;
     _unreadMessages = 0;
+    _unreadNotices = 0;
+    _noticeGroup = 700;
     notifyListeners();
     unawaited(loadFeed(force: true));
   }
@@ -804,6 +864,7 @@ class AppController extends ChangeNotifier {
         // 主作品已解析成功，相关推荐失败不影响播放。
       }
       _navigationIndex = 0;
+      _feedResetTick += 1;
       notifyListeners();
       return _posts.length;
     } finally {
@@ -920,6 +981,25 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// 在会话列表里查找与指定作者的私信；本地没有缓存时强制刷新一次。
+  Future<ImConversation?> findConversationWith(String secUid) async {
+    final target = secUid.trim();
+    if (target.isEmpty) return null;
+    ImConversation? match() {
+      for (final list in [_conversations, _foldedConversations]) {
+        for (final item in list) {
+          if (item.type == 1 && item.peerSecUid == target) return item;
+        }
+      }
+      return null;
+    }
+
+    final cached = match();
+    if (cached != null) return cached;
+    await loadConversations(force: true);
+    return match();
+  }
+
   /// 已读标记只覆盖标记时的最后一条消息；出现新消息时自动失效。
   ImConversation _applyReadMark(ImConversation conversation) {
     final marked = _readMarks[conversation.id];
@@ -962,27 +1042,80 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 通知中心。
-  Future<void> loadNotices({bool force = false}) async {
+  /// 通知中心。[group] 为 null 时沿用当前分组，切换分组会强制重载。
+  Future<void> loadNotices({
+    bool force = false,
+    int? group,
+    bool markRead = false,
+  }) async {
     if (_loadingNotices) return;
+    final targetGroup = group ?? _noticeGroup;
+    final groupChanged = targetGroup != _noticeGroup;
+    _noticeGroup = targetGroup;
     if (!hasCookie) {
       _notices.clear();
       _noticesError = '通知需要先登录抖音 Cookie';
+      _unreadNotices = 0;
       notifyListeners();
       return;
     }
-    if (_notices.isNotEmpty && !force) return;
+    if (!groupChanged && _notices.isNotEmpty && !force && !markRead) return;
     _loadingNotices = true;
     _noticesError = null;
     notifyListeners();
     try {
       _notices
         ..clear()
-        ..addAll(await api.fetchNotices());
+        ..addAll(
+          await api.fetchNotices(group: _noticeGroup, markRead: markRead),
+        );
+      if (markRead) _unreadNotices = 0;
     } on DouyinApiException catch (error) {
       _noticesError = error.message;
     } catch (_) {
       _noticesError = '通知加载失败，请稍后重试';
+    } finally {
+      _loadingNotices = false;
+      notifyListeners();
+    }
+  }
+
+  /// 未读通知总数，用于底部「消息」与通知页签角标；失败时静默忽略。
+  Future<void> loadNoticeUnread() async {
+    if (!hasCookie) {
+      if (_unreadNotices != 0) {
+        _unreadNotices = 0;
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final total = await api.fetchNoticeUnreadCount();
+      if (total == _unreadNotices) return;
+      _unreadNotices = total;
+      notifyListeners();
+    } catch (_) {
+      // 角标只是提示，读取失败不影响通知列表。
+    }
+  }
+
+  /// 把当前分组通知标记为已读（服务端 is_mark_read=1），并同步列表与角标。
+  Future<void> markNoticesRead() async {
+    if (!hasCookie || _unreadNotices == 0) return;
+    if (_loadingNotices) return;
+    _loadingNotices = true;
+    notifyListeners();
+    try {
+      final list = await api.fetchNotices(group: _noticeGroup, markRead: true);
+      _notices
+        ..clear()
+        ..addAll(list);
+      _unreadNotices = 0;
+      _noticesError = null;
+    } on DouyinApiException catch (error) {
+      _noticesError = error.message;
+    } catch (_) {
+      // 标记已读失败时保留未读角标，下次进入再试。
     } finally {
       _loadingNotices = false;
       notifyListeners();
@@ -1030,9 +1163,16 @@ class AppController extends ChangeNotifier {
   Future<void> loadTrending({bool force = false}) async {
     if (_loadingTrending || (trending.isNotEmpty && !force)) return;
     _loadingTrending = true;
+    _trendingError = null;
     notifyListeners();
     try {
       _trendingBoard = await api.fetchTrending();
+    } on DouyinApiException catch (error) {
+      _trendingError = error.message;
+      rethrow;
+    } catch (_) {
+      _trendingError = '热榜暂时无法加载，请检查网络';
+      rethrow;
     } finally {
       _loadingTrending = false;
       notifyListeners();

@@ -244,35 +244,43 @@ class AppTheme {
           ),
         ),
       ),
-      // M3 filled text field：4dp 顶部圆角 + surface container highest 填充。
+      // M3 filled text field：顶部 4dp 圆角、surface container highest 填充，
+      // 底部 1dp 激活指示线（聚焦时 2dp primary），错误态使用 error 角色。
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: scheme.surfaceContainerHighest,
-        border: const OutlineInputBorder(
+        border: const UnderlineInputBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(radiusXSmall),
           ),
-          borderSide: BorderSide.none,
         ),
-        enabledBorder: const OutlineInputBorder(
-          borderRadius: BorderRadius.vertical(
+        enabledBorder: UnderlineInputBorder(
+          borderRadius: const BorderRadius.vertical(
             top: Radius.circular(radiusXSmall),
           ),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: scheme.onSurfaceVariant),
         ),
-        focusedBorder: OutlineInputBorder(
+        disabledBorder: UnderlineInputBorder(
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(radiusXSmall),
+          ),
+          borderSide: BorderSide(
+            color: scheme.onSurface.withValues(alpha: .38),
+          ),
+        ),
+        focusedBorder: UnderlineInputBorder(
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(radiusXSmall),
           ),
           borderSide: BorderSide(color: scheme.primary, width: 2),
         ),
-        errorBorder: OutlineInputBorder(
+        errorBorder: UnderlineInputBorder(
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(radiusXSmall),
           ),
           borderSide: BorderSide(color: scheme.error),
         ),
-        focusedErrorBorder: OutlineInputBorder(
+        focusedErrorBorder: UnderlineInputBorder(
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(radiusXSmall),
           ),

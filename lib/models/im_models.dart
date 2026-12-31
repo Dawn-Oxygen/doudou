@@ -614,6 +614,9 @@ class DouyinNotice {
     this.avatar = '',
     this.createdAt,
     this.userId = '',
+    this.secUid = '',
+    this.actorName = '',
+    this.awemeId = '',
   });
 
   final String id;
@@ -623,6 +626,13 @@ class DouyinNotice {
   final String avatar;
   final DateTime? createdAt;
   final String userId;
+
+  /// 触发通知的用户 sec_uid，用于点击通知进入作者主页。
+  final String secUid;
+  final String actorName;
+
+  /// 通知关联的作品 ID；有点赞/评论类通知时可用于直接跳转到对应作品。
+  final String awemeId;
 
   /// 解析 `notice_list_v2` 里的一条通知。
   ///
@@ -708,6 +718,14 @@ class DouyinNotice {
     final id = nid is String && nid.isNotEmpty
         ? nid
         : _text(json['nid'] ?? json['notice_id'] ?? json['id']);
+    final awemeId = _text(
+      json['aweme_id'] ??
+          digg['aweme_id'] ??
+          comment['aweme_id'] ??
+          _mapOf(digg['aweme'])['aweme_id'] ??
+          _mapOf(comment['aweme'])['aweme_id'] ??
+          _mapOf(_mapOf(comment['comment'])['aweme'])['aweme_id'],
+    );
     return DouyinNotice(
       id: id,
       title: title,
@@ -717,7 +735,10 @@ class DouyinNotice {
       createdAt: timestamp > 0
           ? DateTime.fromMillisecondsSinceEpoch(timestamp * 1000)
           : null,
-      userId: _text(actor['uid']),
+      userId: _text(actor['uid'] ?? actor['user_id']),
+      secUid: _text(actor['sec_uid'] ?? actor['sec_user_id']),
+      actorName: _string(actor['nickname']) ?? '',
+      awemeId: awemeId,
     );
   }
 }

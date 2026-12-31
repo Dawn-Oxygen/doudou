@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:doudou/screens/hot_board_screen.dart';
 import 'package:doudou/screens/search_screen.dart';
 import 'package:doudou/services/douyin_signature.dart';
 import 'package:doudou/services/douyin_web_api.dart';
@@ -84,6 +85,17 @@ Future<AppController> _controller({
           {'type': 1, 'aweme_info': _aweme()},
         ],
         'has_more': 0,
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/hot/search/list/') {
+      return _json({
+        'status_code': 0,
+        'data': {
+          'active_time': '1767177120',
+          'word_list': [
+            {'word': '测试热榜词', 'hot_value': 123456, 'position': 1},
+          ],
+        },
       });
     }
     if (request.url.path == '/aweme/v1/web/discover/search/') {
@@ -185,10 +197,10 @@ void main() {
     expect(searches.single.queryParameters['search_channel'], 'aweme_general');
   });
 
-  testWidgets('空搜索页展示最近搜索记录', (tester) async {
+  testWidgets('空搜索页展示最近搜索记录并支持删除单条', (tester) async {
     final controller = await _controller(
       extraPreferences: {
-        'search_history': ['猫咪'],
+        'search_history': ['猫咪', '狗狗'],
       },
     );
 
@@ -196,7 +208,21 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('最近搜索'), findsOneWidget);
-    expect(find.widgetWithText(ActionChip, '猫咪'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, '猫咪'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, '狗狗'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('search_history_猫咪')),
+        matching: find.byTooltip('删除这条搜索记录'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(InputChip, '猫咪'), findsNothing);
+    expect(find.widgetWithText(InputChip, '狗狗'), findsOneWidget);
+    expect(controller.searchHistory, ['狗狗']);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getStringList('search_history'), ['狗狗']);
   });
 
   testWidgets('筛选排序与发布时间会带参重新请求', (tester) async {
@@ -298,5 +324,19 @@ void main() {
     );
     expect(live.queryParameters['search_channel'], 'aweme_live');
     expect(find.text('唱歌直播'), findsOneWidget);
+  });
+
+  testWidgets('空搜索页加载热榜并提供完整热榜入口', (tester) async {
+    final controller = await _controller();
+
+    await tester.pumpWidget(_app(controller, initialQuery: ''));
+    await tester.pumpAndSettle();
+
+    expect(find.text('抖音热榜'), findsOneWidget);
+    expect(find.text('测试热榜词'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('search_hot_board')));
+    await tester.pumpAndSettle();
+    expect(find.byType(HotBoardScreen), findsOneWidget);
+    expect(find.text('实时热榜'), findsWidgets);
   });
 }

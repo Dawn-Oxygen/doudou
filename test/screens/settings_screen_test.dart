@@ -76,15 +76,18 @@ Future<AppController> _pumpSettings(
 bool _isWide(WidgetTester tester) =>
     tester.view.physicalSize.width / tester.view.devicePixelRatio >= 840;
 
-Finder _mainScrollable() => find.descendant(
-  of: find.byKey(const ValueKey('settings_list')),
-  matching: find.byType(Scrollable),
+Finder _verticalScrollable(Finder parent) => find.descendant(
+  of: parent,
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Scrollable && widget.axisDirection == AxisDirection.down,
+  ),
 );
 
-Finder _detailScrollable(String category) => find.descendant(
-  of: find.byKey(ValueKey('settings_detail_$category')),
-  matching: find.byType(Scrollable),
-);
+Finder _mainScrollable() =>
+    _verticalScrollable(find.byKey(const ValueKey('settings_list')));
+
+Finder _detailScrollable(String category) =>
+    _verticalScrollable(find.byKey(ValueKey('settings_detail_$category')));
 
 Future<void> _revealIn(
   WidgetTester tester,
@@ -698,4 +701,18 @@ void main() {
       await _expectStoredPreferences(controller.preferences);
     });
   });
+
+    testWidgets('清理与维护分类提供导入作品入口', (tester) async {
+      await _pumpSettings(tester);
+      await _openCategory(tester, 'maintenance');
+      final tile = find.byKey(const ValueKey('settings_import_video'));
+      await _revealIn(tester, _detailScrollable('maintenance'), tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.text('导入抖音作品'), findsWidgets);
+      expect(find.byKey(const ValueKey('import_video_field')), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('import_video_field')), findsNothing);
+    });
 }

@@ -12,7 +12,6 @@ import '../models/remote_collection.dart';
 import '../models/topic_info.dart';
 import '../models/trending_board.dart';
 import '../models/video_post.dart';
-import 'douyin_dtrait.dart';
 import 'douyin_signature.dart';
 import 'douyin_ticket_guard.dart';
 
@@ -194,8 +193,20 @@ class DouyinWebApi {
   Future<void>? _sessionTask;
   final Map<String, String> _uidCache = {};
 
-  /// 登录态写接口与搜索需要携带的会话环境指纹，按会话生成一次。
-  String? _sessionDtrait;
+  /// 服务端续期（Set-Cookie）或页面窗口同步导致登录 Cookie 更新时回调，供上层持久化。
+  void Function(String cookie)? onUserCookieChanged;
+
+  /// 测试可覆盖页面桥开关；默认仅在 Web 同源代理下启用。
+  bool? pageBridgeEnabledOverride;
+
+  /// 写接口普通抖动重试间隔（对齐 MyDouyin 默认 1 秒，不 rapid-fire）。
+  Duration writeRetryDelay = const Duration(seconds: 1);
+
+  DateTime? _writeCooldownUntil;
+  Future<void> _writeTail = Future<void>.value();
+
+  DateTime? get writeCooldownUntil => _writeCooldownUntil;
+  bool get pageBridgeAvailable => pageBridgeEnabledOverride ?? isWebOrigin;
 
   /// 写接口的 CSRF 令牌，由抖音服务端下发；缺失时退回容错标记。
   String _csrfToken = '';
@@ -237,6 +248,82 @@ class DouyinWebApi {
 
   /// 退出登录时清空票据与密钥。
   void resetTicketGuard() => _ticketGuard.reset();
+
+  /// 当前会话的 Cookie 键值快照（供网页签名桥同步与回写）。
+  Map<String, String> sessionCookieMap() => {
+    for (final entry in _cookies.entries)
+      if (entry.value.isNotEmpty) entry.key: entry.value,
+  };
+
+  /// 查询页面签名桥状态；失败时返回 available=false，绝不抛异常。
+  Future<Map<String, dynamic>> pageBridgeStatus({bool start = false}) async {
+    try {
+      final response = await _client
+          .get(
+            Uri.parse(
+              '$_baseUrl/__douyin/page/status${start ? '?start=1' : ''}',
+            ),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) return const {'available': false};
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      return data is Map<String, dynamic> ? data : const {'available': false};
+    } catch (_) {
+      return const {'available': false};
+    }
+  }
+
+  /// 打开（或置前）宿主机上的真实抖音窗口，供用户扫码登录或完成滑块验证。
+  /// 用户在窗口里通过验证后，页面桥的写请求与风控回退会立即受益。
+  Future<bool> openDouyinPageWindow({
+    String url = 'https://www.douyin.com/',
+    bool syncCookies = true,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/__douyin/page/open'),
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'url': url,
+              if (syncCookies) 'cookies': sessionCookieMap(),
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) return false;
+      _absorbResponseCookies(response);
+      final data = jsonDecode(utf8.decode(response.bodyBytes));
+      return data is Map && data['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 拉取抖音页面窗口当前持有的 Cookie（不修改现有会话，由调用方决定是否登录）。
+  Future<Map<String, String>> pullPageWindowCookies() async {
+    final response = await _client
+        .post(Uri.parse('$_baseUrl/__douyin/page/pull'))
+        .timeout(const Duration(seconds: 25));
+    if (response.statusCode != 200) {
+      throw DouyinApiException(
+        'BRIDGE_UNAVAILABLE',
+        '未能连接抖音窗口（HTTP ${response.statusCode}），请确认 Web 服务在本机运行且已安装 Edge/Chrome',
+      );
+    }
+    final fromHeader = _decodeCookieHeaderMap(
+      response.headers['x-douyin-cookies'],
+    );
+    if (fromHeader.isNotEmpty) return fromHeader;
+    final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    if (decoded is Map && decoded['cookies'] is Map) {
+      return _stringMap(decoded['cookies'] as Map);
+    }
+    return const {};
+  }
+
+  static Map<String, String> _stringMap(Map map) => {
+    for (final entry in map.entries) '${entry.key}': '${entry.value}',
+  };
 
   /// 当前会话的完整 Cookie（含 ttwid / msToken / s_v_web_id），供 passport / IM 复用。
   String get sessionCookie => _cookies.entries
@@ -304,7 +391,6 @@ class DouyinWebApi {
     _sessionTask = null;
     _cookies.clear();
     _webid = '';
-    _sessionDtrait = null;
     _csrfToken = '';
     _csrfFetchedAt = null;
   }
@@ -444,15 +530,27 @@ class DouyinWebApi {
           page = await fetch(tab: true);
         }
       } on DouyinApiException catch (error) {
-        final loginError = const {
-          'UPSTREAM_2483',
-          'LOGIN_REQUIRED',
-          'INVALID_COOKIE',
-        }.contains(error.code);
+        // 已登录时的 2483 / need_login 常是风控要滑块，不等于 Cookie 失效（MyDouyin #1093）。
+        final loginError =
+            error.code == 'LOGIN_REQUIRED' ||
+            error.code == 'INVALID_COOKIE' ||
+            (error.code == 'UPSTREAM_2483' && !hasUserCookie);
         if (loginError) rethrow;
-        if (error.code == 'VERIFY_CHECK') {
+        if (error.code == 'VERIFY_CHECK' ||
+            (error.code == 'UPSTREAM_2483' && hasUserCookie)) {
           _markGeneralVerify();
-          page = await fetch(tab: true);
+          try {
+            page = await fetch(tab: true);
+          } on DouyinApiException catch (fallbackError) {
+            if (fallbackError.code == 'UPSTREAM_2483' && hasUserCookie) {
+              throw const DouyinApiException(
+                'VERIFY_CHECK',
+                '抖音要求完成安全验证后才能搜索，请在抖音窗口完成验证后重试（登录态已保留）',
+                retryAfter: 60,
+              );
+            }
+            rethrow;
+          }
         } else if (offset == '0') {
           page = await fetch(tab: true);
         } else {
@@ -533,8 +631,22 @@ class DouyinWebApi {
     String path,
     Map<String, String> params, {
     String? referer,
-  }) {
-    return _get(path, params, referer: referer, riskAware: true);
+  }) async {
+    final data = await _get(path, params, referer: referer, riskAware: true);
+    // search_nil_type 在 status_code=0 信封里，直连请求拿不到时让真实页面确认一次。
+    if (pageBridgeAvailable) {
+      final nilType =
+          '${_map(data['search_nil_info'])['search_nil_type'] ?? ''}';
+      if (nilType == 'need_login' || _isVerifyCheck(data)) {
+        final fromPage = await _readViaPageSafely(
+          path,
+          params,
+          referer: referer,
+        );
+        if (fromPage != null) return fromPage;
+      }
+    }
+    return data;
   }
 
   final Map<String, _CachedSearchPage> _searchCache = {};
@@ -552,9 +664,11 @@ class DouyinWebApi {
   void _ensureSearchReadable(Map<String, dynamic> data) {
     final info = data['search_nil_info'];
     if (info is Map && '${info['search_nil_type'] ?? ''}' == 'need_login') {
-      throw const DouyinApiException(
+      throw DouyinApiException(
         'UPSTREAM_2483',
-        '搜索需要登录 Cookie，请先在设置中登录抖音账号',
+        hasUserCookie
+            ? '抖音要求完成安全验证后才能搜索，请在抖音窗口完成验证后重试'
+            : '搜索需要登录 Cookie，请先在设置中登录抖音账号',
       );
     }
     if (_isVerifyCheck(data)) throw _verifyCheckError();
@@ -856,11 +970,16 @@ class DouyinWebApi {
   ///
   /// [group] 取抖音真实的 `notice_group`：700 全部 / 401 粉丝 / 601 @我 /
   /// 2 评论 / 3 点赞 / 520 弹幕。默认读取全部。
-  Future<List<DouyinNotice>> fetchNotices({int group = 700}) async {
+  /// [markRead] 为 true 时让服务端把这批通知标记为已读（MyDouyin NoticesRead：
+  /// 首页 `is_mark_read=1`）。
+  Future<List<DouyinNotice>> fetchNotices({
+    int group = 700,
+    bool markRead = false,
+  }) async {
     _requireLogin('读取通知');
     final data = await _get('/aweme/v1/web/notice/', {
       'is_new_notice': '1',
-      'is_mark_read': '0',
+      'is_mark_read': markRead ? '1' : '0',
       'count': '20',
       'notice_group': '$group',
       'min_time': '0',
@@ -875,21 +994,61 @@ class DouyinWebApi {
         .toList(growable: false);
   }
 
+  /// 未读通知总数（MyDouyin Unread：`/notice/count/` 的 `notice_count` 分组求和）。
+  Future<int> fetchNoticeUnreadCount() async {
+    _requireLogin('读取通知');
+    final data = await _get('/aweme/v1/web/notice/count/', {
+      'is_new_notice': '1',
+      'need_social_count': '1',
+    });
+    final groups = data['notice_count'];
+    if (groups is! List) return 0;
+    var total = 0;
+    for (final item in groups) {
+      if (item is Map) total += _int(item['count']);
+    }
+    return total;
+  }
+
   /// 点赞 / 取消点赞。
   ///
   /// 与 MyDouyin 一致：`commit/item/digg` 传 `type=1` 点赞、`type=0` 取消，
-  /// 写入走同域写入地址与 17.4.0 基础参数；命中风控时由 [_writeWithRetry]
-  /// 轮换指纹 / 重建会话。
+  /// 走 `www-hj.douyin.com` 写入域与 17.4.0 基础参数。
   Future<void> likePost(String awemeId, bool like) async {
     _requireLogin('点赞');
-    await _writeWithRetry(
-      () => _post(
-        '/aweme/v1/web/commit/item/digg/',
-        const {},
-        form: {'aweme_id': awemeId, 'item_type': '0', 'type': like ? '1' : '0'},
-        write: true,
-      ),
+    await _post(
+      '/aweme/v1/web/commit/item/digg/',
+      const {},
+      form: {'aweme_id': awemeId, 'item_type': '0', 'type': like ? '1' : '0'},
+      write: true,
     );
+  }
+
+  /// 点赞 / 取消点赞评论或回复。
+  ///
+  /// 与 MyDouyin `SetCommentLiked` 一致：写域 `/aweme/v1/web/comment/digg`，
+  /// 参数全部放 query、空表单体；`digg_type` 1 赞 2 取消，`level` 1 评论 3 回复。
+  Future<void> likeComment(
+    String awemeId,
+    String commentId,
+    bool like, {
+    bool reply = false,
+  }) async {
+    _requireLogin('评论点赞');
+    if (awemeId.isEmpty || commentId.isEmpty) {
+      throw const DouyinApiException('COMMENT_MISSING', '缺少评论或作品 ID，无法点赞');
+    }
+    await _post('/aweme/v1/web/comment/digg', {
+      'cid': commentId,
+      'aweme_id': awemeId,
+      'digg_type': like ? '1' : '2',
+      'channel_id': '0',
+      'app_name': 'aweme',
+      'item_type': '0',
+      'level': reply ? '3' : '1',
+      'enter_from': 'video_detail',
+      'previous_page': 'video_detail',
+    }, write: true);
   }
 
   /// 收藏 / 取消收藏。
@@ -901,46 +1060,17 @@ class DouyinWebApi {
     int awemeType = 0,
   }) async {
     _requireLogin('收藏');
-    await _writeWithRetry(
-      () => _post(
-        '/aweme/v1/web/aweme/collect/',
-        const {},
-        form: {
-          'action': collect ? '1' : '0',
-          'aweme_id': awemeId,
-          'aweme_type': '$awemeType',
-        },
-        write: true,
-      ),
+    await _post(
+      '/aweme/v1/web/aweme/collect/',
+      const {},
+      form: {
+        'action': collect ? '1' : '0',
+        'aweme_id': awemeId,
+        'aweme_type': '$awemeType',
+      },
+      write: true,
     );
   }
-
-  /// 写操作风控重试：滑块拦截轮换指纹，status_code 8 重建会话。
-  Future<T> _writeWithRetry<T>(Future<T> Function() attempt) async {
-    for (var count = 0; ; count++) {
-      try {
-        return await attempt();
-      } on DouyinApiException catch (error) {
-        if (count >= 2 || !_isRetryableWriteError(error)) rethrow;
-        if (error.code == 'UPSTREAM_8' || error.code == 'LOGIN_REQUIRED') {
-          await _ensureSession(force: true);
-        } else {
-          _cookies['s_v_web_id'] = _randomVerifyFp();
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      }
-    }
-  }
-
-  bool _isRetryableWriteError(DouyinApiException error) => const {
-    'VERIFY_CHECK',
-    'RISK_CONTROL',
-    'WRITE_UNCONFIRMED',
-    'UPSTREAM_8',
-    'LOGIN_REQUIRED',
-    'HTTP_403',
-    'HTTP_429',
-  }.contains(error.code);
 
   /// 解析作者的数字 user_id；关注接口只接受 user_id，不接受 sec_uid。
   Future<String> _resolveUserId(String secUid) async {
@@ -987,14 +1117,14 @@ class DouyinWebApi {
         : 'https://www.douyin.com/?recommend=1';
     final Map<String, dynamic> data;
     try {
-      data = await _writeWithRetry(
-        () => _post(
-          '/aweme/v1/web/commit/follow/user/',
-          const {},
-          form: form,
-          write: true,
-          referer: referer,
-        ),
+      // 与 MyDouyin 的 followEndpoint 一致：关注提交到 www.douyin.com 主域。
+      data = await _post(
+        '/aweme/v1/web/commit/follow/user/',
+        const {},
+        form: form,
+        write: true,
+        useWriteDomain: false,
+        referer: referer,
       );
     } on DouyinApiException catch (error) {
       if (error.code == 'HTTP_403') {
@@ -1018,6 +1148,9 @@ class DouyinWebApi {
   }
 
   /// 发表评论或回复，返回服务端回执里的评论。
+  ///
+  /// 与 MyDouyin `PublishComment` 一致：主域 `/comment/publish`（无尾斜杠），
+  /// 且从不自动重试，避免慢响应/空响应导致重复发评。
   Future<PostComment?> publishComment(
     String awemeId,
     String text, {
@@ -1026,13 +1159,15 @@ class DouyinWebApi {
   }) async {
     _requireLogin('发表评论');
     final data = await _post(
-      '/aweme/v1/web/comment/publish/',
+      '/aweme/v1/web/comment/publish',
       {
         'app_name': 'aweme',
         'enter_from': 'video_detail',
         'previous_page': 'video_detail',
       },
       write: true,
+      useWriteDomain: false,
+      retryWrite: false,
       form: {
         'aweme_id': awemeId,
         'text': text,
@@ -1410,10 +1545,14 @@ class DouyinWebApi {
       throw const DouyinApiException('LOGIN_REQUIRED', '读取账号资料需要先登录 Cookie');
     }
     final data = await _get('/aweme/v1/web/user/profile/self/', const {});
-    final user = _map(data['user'] ?? data['user_info'] ?? data);
+    final user = _map(data['user'] ?? data['user_info']);
     final author = VideoAuthor.fromDouyin(user);
     if (!author.isUsable) {
-      throw const DouyinApiException('LOGIN_REQUIRED', 'Cookie 可能已失效，请重新登录');
+      // status_code=0 但资料为空多为风控裁剪，不能直接宣判 Cookie 失效。
+      throw const DouyinApiException(
+        'RISK_BLOCKED',
+        '抖音暂未返回账号资料（可能触发风控），请稍后重试或完成网页验证',
+      );
     }
     return author;
   }
@@ -1470,7 +1609,7 @@ class DouyinWebApi {
     final referer =
         'https://www.douyin.com/user/${Uri.encodeComponent(secUid)}'
         '?showTab=like';
-    const waits = [500, 800, 1200, 1500];
+    const waits = [800, 1600];
     for (var attempt = 0; ; attempt++) {
       try {
         final data = await _get(
@@ -1485,8 +1624,8 @@ class DouyinWebApi {
           hasMore: _int(data['has_more']) == 1,
         );
       } on DouyinApiException catch (error) {
-        // 登录态下的空响应属于可重试的风控抖动。
-        final retryable = error.code == 'LOGIN_REQUIRED' && hasUserCookie;
+        // 仅风控空响应（RISK_BLOCKED）退避重试；明确未登录绝不重试刷接口。
+        final retryable = error.code == 'RISK_BLOCKED' && hasUserCookie;
         if (!retryable || attempt >= waits.length) rethrow;
         await Future<void>.delayed(Duration(milliseconds: waits[attempt]));
       }
@@ -1911,6 +2050,8 @@ class DouyinWebApi {
     Map<String, String> params, {
     Map<String, String>? form,
     bool write = false,
+    bool useWriteDomain = true,
+    bool retryWrite = true,
     String? referer,
   }) {
     return _request(
@@ -1919,6 +2060,8 @@ class DouyinWebApi {
       params,
       form: form,
       write: write,
+      useWriteDomain: useWriteDomain,
+      retryWrite: retryWrite,
       referer: referer,
     );
   }
@@ -1932,20 +2075,409 @@ class DouyinWebApi {
     bool includeWebid = true,
     bool riskAware = false,
     bool write = false,
+    bool useWriteDomain = true,
+    bool retryWrite = true,
+    String? referer,
+    Map<String, String>? form,
+    Map<String, String>? commonOverrides,
+  }) {
+    if (write) {
+      // 所有写请求串行化（MyDouyin writeGate），避免并发写互踩会话风控计数。
+      return _serializedWrite(() async {
+        _throwIfWriteCoolingDown();
+        await _ensureSession();
+        if (pageBridgeAvailable) {
+          try {
+            return await _writeViaPage(
+              path,
+              params,
+              form: form,
+              referer: referer,
+              commonOverrides: commonOverrides,
+              useWriteDomain: useWriteDomain,
+              retry: retryWrite,
+            );
+          } on _PageBridgeOffline {
+            // 仅当本机浏览器桥不可达时退回直连 HTTP；页面已给出风控/未登录结论绝不降级重发。
+          }
+        }
+        return _runDirectWriteWithRetry(
+          () => _requestDirect(
+            'POST',
+            path,
+            params,
+            write: true,
+            useWriteDomain: useWriteDomain,
+            form: form,
+            referer: referer,
+            commonOverrides: commonOverrides,
+          ),
+          retry: retryWrite,
+        );
+      });
+    }
+
+    if (method == 'GET' && signed && pageBridgeAvailable) {
+      return () async {
+        try {
+          return await _requestDirect(
+            method,
+            path,
+            params,
+            reply: reply,
+            signed: signed,
+            includeWebid: includeWebid,
+            riskAware: riskAware,
+            form: form,
+            referer: referer,
+            commonOverrides: commonOverrides,
+          );
+        } on DouyinApiException catch (error) {
+          // MyDouyin getJSONOrPage：已登录被直连拒答时让页面再确认一次，而非直接判死登录。
+          const confirmable = {
+            'RISK_BLOCKED',
+            'RISK_CONTROL',
+            'UPSTREAM_8',
+            'VERIFY_CHECK',
+            'UPSTREAM_2483',
+            'HTTP_403',
+          };
+          if (!confirmable.contains(error.code)) rethrow;
+          final fromPage = await _readViaPageSafely(
+            path,
+            params,
+            referer: referer,
+            commonOverrides: commonOverrides,
+          );
+          if (fromPage != null) return fromPage;
+          rethrow;
+        }
+      }();
+    }
+
+    return _requestDirect(
+      method,
+      path,
+      params,
+      reply: reply,
+      signed: signed,
+      includeWebid: includeWebid,
+      riskAware: riskAware,
+      form: form,
+      referer: referer,
+      commonOverrides: commonOverrides,
+    );
+  }
+
+  Future<T> _serializedWrite<T>(Future<T> Function() action) {
+    final gate = Completer<void>();
+    final previous = _writeTail;
+    _writeTail = gate.future;
+    return previous
+        .catchError((_) {})
+        .then((_) => action())
+        .whenComplete(gate.complete);
+  }
+
+  void _throwIfWriteCoolingDown() {
+    final until = _writeCooldownUntil;
+    if (until == null) return;
+    final remain = until.difference(DateTime.now()).inSeconds;
+    if (remain <= 0) return;
+    throw DouyinApiException(
+      'VERIFY_COOLDOWN',
+      '抖音刚触发了人机/身份验证，请先在抖音窗口完成验证后再操作（冷却剩余 $remain 秒）',
+      retryAfter: remain,
+    );
+  }
+
+  void _markWriteCooldown(int seconds) {
+    _writeCooldownUntil = DateTime.now().add(Duration(seconds: seconds));
+  }
+
+  bool _isPassportVerify(String raw) {
+    if (raw.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map && decoded['account_flow'] == 'verify';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 直连写重试：只对未确认的抖动重试（最多 3 次、间隔 writeRetryDelay），
+  /// 不轮换 s_v_web_id、不重建会话；8 / 滑块 / 二次验证 / 403 / 429 立即停手。
+  Future<Map<String, dynamic>> _runDirectWriteWithRetry(
+    Future<Map<String, dynamic>> Function() attempt, {
+    required bool retry,
+  }) async {
+    final maxTries = retry ? 3 : 1;
+    for (var count = 1; ; count++) {
+      try {
+        return await attempt();
+      } on DouyinApiException catch (error) {
+        if (error.code == 'VERIFY_CHECK') {
+          _markWriteCooldown(error.retryAfter ?? 45);
+        } else if (error.code == 'HTTP_429') {
+          _markWriteCooldown(30);
+        }
+        final retryable =
+            error.code == 'WRITE_UNCONFIRMED' ||
+            (error.code.startsWith('UPSTREAM_') &&
+                error.code != 'UPSTREAM_2483' &&
+                error.code != 'UPSTREAM_8');
+        if (!retry || count >= maxTries || !retryable) rethrow;
+        await Future<void>.delayed(writeRetryDelay);
+      }
+    }
+  }
+
+  /// 在真实抖音页面里执行写请求：不自己拼 a_bogus / 安全头，交给页面官方 SDK 补齐。
+  Future<Map<String, dynamic>> _writeViaPage(
+    String path,
+    Map<String, String> params, {
+    Map<String, String>? form,
+    String? referer,
+    Map<String, String>? commonOverrides,
+    bool useWriteDomain = true,
+    required bool retry,
+  }) async {
+    final origin = useWriteDomain
+        ? 'https://www-hj.douyin.com'
+        : 'https://www.douyin.com';
+    final queryParams = <String, String>{
+      ...params,
+      ..._writeCommonParams,
+      ...?commonOverrides,
+      if (!useWriteDomain && (_cookies['msToken'] ?? '').isNotEmpty)
+        'msToken': _cookies['msToken']!,
+      if (!useWriteDomain) 'verifyFp': _ensureVerifyFp(),
+      if (!useWriteDomain) 'fp': _ensureVerifyFp(),
+    };
+    final query = Uri(queryParameters: queryParams).query;
+    final targetUrl = '$origin$path?$query';
+    final body = form == null ? '' : Uri(queryParameters: form).query;
+    final verifyUrl =
+        referer ?? 'https://www.douyin.com/search/${Uri.encodeComponent('抖音')}';
+    final maxTries = retry ? 3 : 1;
+
+    for (var count = 1; ; count++) {
+      final reply = await _sendPageRequest(
+        url: targetUrl,
+        method: 'POST',
+        body: body,
+        write: true,
+        csrfDowngrade: !useWriteDomain && path.contains('/comment/'),
+        verifyUrl: verifyUrl,
+      );
+      if (reply['notReady'] == true) {
+        // 未带齐官方安全头宁可不发（MyDouyin notSignedJS），防止会话被登出。
+        throw const DouyinApiException(
+          'WRITE_NOT_READY',
+          '抖音网页安全签名尚未就绪，本次操作未发出，请稍后重试',
+          retryAfter: 3,
+        );
+      }
+      final httpStatus = _int(reply['http']);
+      final code = reply['code'] == null ? null : _int(reply['code']);
+      final passport = '${reply['passport'] ?? ''}';
+      final bdturing = '${reply['bdturing'] ?? ''}';
+      if (reply['verify'] == true ||
+          bdturing.isNotEmpty ||
+          _isPassportVerify(passport)) {
+        _markWriteCooldown(45);
+        throw const DouyinApiException(
+          'VERIFY_CHECK',
+          '操作被抖音风控拦截：请在已置前的抖音窗口完成人机/身份验证后重试',
+          retryAfter: 45,
+        );
+      }
+      if (code == 8) {
+        // MyDouyin writeReply.outcome：status 8 直接 ErrNeedLogin，不重试、不重建会话。
+        throw const DouyinApiException(
+          'LOGIN_REQUIRED',
+          '抖音提示本次操作未登录（status 8），操作未生效；请在抖音窗口确认登录状态',
+          retryAfter: 30,
+        );
+      }
+      if (httpStatus == 200 && code == 0) {
+        final text = '${reply['text'] ?? ''}';
+        if (text.trim().isEmpty) return const {'status_code': 0};
+        try {
+          final decoded = jsonDecode(text);
+          if (decoded is Map<String, dynamic>) return decoded;
+        } on FormatException {
+          // 落到未确认分支。
+        }
+      }
+      if (httpStatus == 429) {
+        _markWriteCooldown(30);
+        throw const DouyinApiException(
+          'HTTP_429',
+          '抖音限制了本次操作频率（HTTP 429），请稍后再试',
+          retryAfter: 30,
+        );
+      }
+
+      if (count >= maxTries) {
+        if (httpStatus == 403) {
+          throw DouyinApiException(
+            'HTTP_403',
+            path.contains('/commit/follow/')
+                ? '抖音拒绝了关注操作（HTTP 403），请在抖音网页确认登录和验证状态后重试'
+                : '抖音拒绝了本次操作（HTTP 403），可能触发风控，请完成网页验证后再试',
+            retryAfter: 30,
+          );
+        }
+        if (reply['networkError'] == true) {
+          throw const DouyinApiException(
+            'WRITE_UNCONFIRMED',
+            '网络异常，抖音未确认本次操作结果；请先确认当前状态再重试',
+          );
+        }
+        throw DouyinApiException(
+          'WRITE_UNCONFIRMED',
+          code != null ? '抖音未接受本次操作（status $code），请稍后重试' : '抖音未确认本次操作，请稍后重试',
+        );
+      }
+      await Future<void>.delayed(writeRetryDelay);
+    }
+  }
+
+  Future<Map<String, dynamic>> _sendPageRequest({
+    required String url,
+    required String method,
+    required bool write,
+    String body = '',
+    bool csrfDowngrade = false,
+    String? verifyUrl,
+  }) async {
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse('$_baseUrl/__douyin/page/fetch'),
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'url': url,
+              'method': method,
+              'body': body,
+              'write': write,
+              'csrfDowngrade': csrfDowngrade,
+              'verifyUrl': ?verifyUrl,
+              'cookies': sessionCookieMap(),
+            }),
+          )
+          .timeout(const Duration(seconds: 50));
+    } catch (error) {
+      throw _PageBridgeOffline('$error');
+    }
+    _absorbResponseCookies(response);
+    if (response.statusCode != 200) {
+      throw _PageBridgeOffline('HTTP ${response.statusCode}');
+    }
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic> && decoded['ok'] == true) {
+        return decoded;
+      }
+    } catch (_) {}
+    throw const _PageBridgeOffline('invalid bridge reply');
+  }
+
+  /// 页面内读回退：页面也回 8 才算真未登录；空响应/滑块都算需验证而非登出。
+  Future<Map<String, dynamic>?> _readViaPageSafely(
+    String path,
+    Map<String, String> params, {
+    String? referer,
+    Map<String, String>? commonOverrides,
+  }) async {
+    await _ensureSession();
+    final fp = _ensureVerifyFp();
+    final queryParams = <String, String>{
+      ..._commonParams,
+      ...params,
+      if (fp.isNotEmpty) 'verifyFp': fp,
+      if (fp.isNotEmpty) 'fp': fp,
+      ...?commonOverrides,
+      if ((_cookies['msToken'] ?? '').isNotEmpty)
+        'msToken': _cookies['msToken']!,
+    };
+    final url =
+        'https://www.douyin.com$path?${Uri(queryParameters: queryParams).query}';
+    final Map<String, dynamic> reply;
+    try {
+      reply = await _sendPageRequest(url: url, method: 'GET', write: false);
+    } on _PageBridgeOffline {
+      return null;
+    }
+    if (reply['notReady'] == true ||
+        reply['verify'] == true ||
+        '${reply['bdturing'] ?? ''}'.isNotEmpty) {
+      throw const DouyinApiException(
+        'VERIFY_CHECK',
+        '抖音要求完成人机验证后再读取，请在抖音窗口完成验证后重试',
+        retryAfter: 45,
+      );
+    }
+    final httpStatus = _int(reply['http']);
+    if (httpStatus != 200) {
+      if (reply['networkError'] == true) return null;
+      throw DouyinApiException(
+        'RISK_CONTROL',
+        '抖音拒绝了本次读取（HTTP $httpStatus），请稍后重试',
+        retryAfter: 30,
+      );
+    }
+    final text = '${reply['text'] ?? ''}';
+    if (text.trim().isEmpty) {
+      throw const DouyinApiException(
+        'VERIFY_CHECK',
+        '抖音要求先完成网页验证后再读取该内容，请在抖音窗口完成验证后重试',
+        retryAfter: 45,
+      );
+    }
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<String, dynamic>) throw const FormatException();
+      final code = _int(decoded['status_code']);
+      if (code == 0) return decoded;
+      if (code == 8 || code == 2483) {
+        throw const DouyinApiException(
+          'LOGIN_REQUIRED',
+          '抖音页面确认当前会话未登录（已保存的 Cookie 仍保留），请重新扫码或更新 Cookie',
+        );
+      }
+      throw DouyinApiException('UPSTREAM_$code', _statusMessage(code));
+    } on FormatException {
+      throw const DouyinApiException('RISK_BLOCKED', '抖音返回了无法识别的内容，可能被风控或代理拦截');
+    }
+  }
+
+  Future<Map<String, dynamic>> _requestDirect(
+    String method,
+    String path,
+    Map<String, String> params, {
+    bool reply = false,
+    bool signed = true,
+    bool includeWebid = true,
+    bool riskAware = false,
+    bool write = false,
+    bool useWriteDomain = true,
     String? referer,
     Map<String, String>? form,
     Map<String, String>? commonOverrides,
   }) async {
     if (signed) await _ensureSession();
     final effectiveParams = <String, String>{...params};
-    if (effectiveParams.containsKey('verifyFp') ||
-        effectiveParams.containsKey('fp')) {
-      // 调用方可能在会话建立前就取了指纹，这里统一同步为当前会话的 s_v_web_id。
-      final fp = _ensureVerifyFp();
+    final sessionFp = signed ? _ensureVerifyFp() : '';
+    if (sessionFp.isNotEmpty) {
       if (effectiveParams.containsKey('verifyFp')) {
-        effectiveParams['verifyFp'] = fp;
+        effectiveParams['verifyFp'] = sessionFp;
       }
-      if (effectiveParams.containsKey('fp')) effectiveParams['fp'] = fp;
+      if (effectiveParams.containsKey('fp')) {
+        effectiveParams['fp'] = sessionFp;
+      }
     }
     final query = StringBuffer();
     void append(String key, String value) {
@@ -1966,20 +2498,23 @@ class DouyinWebApi {
       ...effectiveParams,
       ...(write ? _writeCommonParams : _commonParams),
       ...?commonOverrides,
+      // MyDouyin callWithLoginContext：所有直连请求都带与 Cookie 一致的 verifyFp/fp。
+      if (signed && sessionFp.isNotEmpty) 'verifyFp': sessionFp,
+      if (signed && sessionFp.isNotEmpty) 'fp': sessionFp,
       if (!write && uifid.isNotEmpty) 'uifid': uifid,
     };
     for (final entry in merged.entries) {
       append(entry.key, entry.value);
     }
-    if (signed && !write) {
-      final msToken = _cookies['msToken'] ?? _randomToken(120);
+    if (signed) {
+      final msToken = _cookies['msToken'] ?? _randomToken(107);
       _cookies['msToken'] = msToken;
       append('msToken', msToken);
-      if (includeWebid && _webid.isNotEmpty) append('webid', _webid);
+      if (!write && includeWebid && _webid.isNotEmpty) append('webid', _webid);
     }
     final baseQuery = query.toString();
     final formBody = form == null ? '' : Uri(queryParameters: form).query;
-    final origin = write ? _writeBase : _baseUrl;
+    final origin = write && useWriteDomain ? _writeBase : _baseUrl;
     var url = '$origin$path?$baseQuery';
     if (signed) {
       // 与 MyDouyin 一致：所有请求统一用 bdms a_bogus 签名，签名覆盖完整
@@ -1997,17 +2532,17 @@ class DouyinWebApi {
       }
     }
 
-    final headers = _headers(
-      authed: hasUserCookie && (write || riskAware),
-      path: path,
-    );
+    final headers = _headers();
     if (referer != null) {
       headers['Referer'] = referer;
       // Web 端浏览器会丢弃 Referer，经代理时用自定义头带过去。
       if (!isDefaultBase) headers['x-douyin-referer'] = referer;
     }
+    if (method == 'POST' || write) {
+      headers['Origin'] = 'https://www.douyin.com';
+    }
     if (write) {
-      // 网页端由安全 SDK 为写接口获取 CSRF 令牌；取不到时退回降档标记。
+      // 直连兜底写接口使用服务端签发的 CSRF 令牌；取不到时退回降档标记。
       final csrf = await _webCsrfToken(
         referer ?? 'https://www.douyin.com/?recommend=1',
       );
@@ -2030,7 +2565,8 @@ class DouyinWebApi {
       // 抖音会下发会话级 msToken，后续请求沿用可降低风控概率。
       _cookies['msToken'] = issuedToken;
     }
-    // 服务端可能在任意响应里回传票据；同一会话内捕获后立即绑定并用于后续请求。
+    // 吸收服务端通过 Set-Cookie / 代理回传的新 Cookie（sessionid、sid_guard 轮换等）。
+    _absorbResponseCookies(response);
     _ticketGuard.capture(response.headers, const {});
     if (_ticketGuard.hasPending && hasUserCookie) {
       _ticketGuard.bindSession(_cookieHeaderValue());
@@ -2039,8 +2575,8 @@ class DouyinWebApi {
         response.headers['x-tt-verify-passport-decision'] ?? '';
     final bdturing = response.headers['x-vc-bdturing-parameters'] ?? '';
     final hasRiskHeader = verifyDecision.isNotEmpty || bdturing.isNotEmpty;
-    if (riskAware && bdturing.isNotEmpty) {
-      // 搜索风控会带滑块参数，即使 HTTP 状态是 200 也不能当正常结果。
+    if (riskAware &&
+        (bdturing.isNotEmpty || _isPassportVerify(verifyDecision))) {
       throw _verifyCheckError();
     }
     if (response.statusCode == 403 || response.statusCode == 429) {
@@ -2049,7 +2585,7 @@ class DouyinWebApi {
         final code = 'HTTP_${response.statusCode}';
         throw DouyinApiException(
           code,
-          '抖音拒绝了本次操作（$code），可能触发风控或签名校验未通过，请稍后重试',
+          '抖音拒绝了本次操作（$code），可能触发风控或签名校验未通过，请完成网页验证后再试',
           retryAfter: 30,
         );
       }
@@ -2067,42 +2603,55 @@ class DouyinWebApi {
     }
     final bodyText = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (bodyText.trim().isEmpty) {
-      // 搜索/写接口静默风控常见返回 200 + 空响应体，不能误判成登录失效。
       if (riskAware) throw _verifyCheckError();
       if (write) {
-        throw DouyinApiException(
+        if (hasRiskHeader) {
+          throw const DouyinApiException(
+            'VERIFY_CHECK',
+            '操作被抖音要求人机验证，请在抖音窗口完成验证后再试',
+            retryAfter: 45,
+          );
+        }
+        throw const DouyinApiException(
           'WRITE_UNCONFIRMED',
-          hasRiskHeader
-              ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试'
-              : '抖音未确认本次操作（可能触发风控或登录已过期），请稍后重试',
+          '抖音未确认本次操作（可能触发风控），请稍后重试',
         );
       }
-      throw DouyinApiException(
-        'LOGIN_REQUIRED',
-        hasUserCookie
-            ? '抖音返回了空响应，Cookie 可能已过期，请重新登录'
-            : '该接口需要登录后才能读取，请先在设置中填入抖音 Cookie',
-      );
-    }
-    Map<String, dynamic> envelope;
-    try {
-      envelope = jsonDecode(bodyText) as Map<String, dynamic>;
-    } on FormatException {
-      if (write) {
-        throw DouyinApiException(
-          'WRITE_UNCONFIRMED',
-          hasRiskHeader ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试' : '抖音未确认本次操作，请稍后重试',
+      // MyDouyin：空响应在登录态下属于风控拦截（#1462），不是 Cookie 失效。
+      if (hasUserCookie) {
+        throw const DouyinApiException(
+          'RISK_BLOCKED',
+          '抖音暂时拦截了本次读取（风控限流），请稍后重试或完成网页验证',
+          retryAfter: 15,
         );
       }
       throw const DouyinApiException(
-        'UPSTREAM_CHANGED',
-        '抖音返回了无法识别的内容，接口可能已变更',
+        'LOGIN_REQUIRED',
+        '该接口需要登录后才能读取，请先在设置中填入抖音 Cookie',
       );
-    } on TypeError {
+    }
+    final trimmedLeft = bodyText.trimLeft();
+    Map<String, dynamic> envelope;
+    try {
+      envelope = jsonDecode(trimmedLeft) as Map<String, dynamic>;
+    } on Object catch (_) {
       if (write) {
-        throw DouyinApiException(
-          'WRITE_UNCONFIRMED',
-          hasRiskHeader ? '操作被抖音要求人机验证，请稍后在抖音网页完成验证再试' : '抖音未确认本次操作，请稍后重试',
+        if (hasRiskHeader) {
+          throw const DouyinApiException(
+            'VERIFY_CHECK',
+            '操作被抖音要求人机验证，请在抖音窗口完成验证后再试',
+            retryAfter: 45,
+          );
+        }
+        throw const DouyinApiException('WRITE_UNCONFIRMED', '抖音未确认本次操作，请稍后重试');
+      }
+      if (riskAware ||
+          hasUserCookie ||
+          trimmedLeft.toLowerCase() == 'blocked') {
+        throw const DouyinApiException(
+          'RISK_BLOCKED',
+          '抖音拦下了本次请求（风控拦截），请稍后重试或完成网页验证',
+          retryAfter: 15,
         );
       }
       throw const DouyinApiException(
@@ -2117,13 +2666,26 @@ class DouyinWebApi {
         throw _verifyCheckError();
       }
       if (write && statusCode == 8) {
-        // 登录态失效：交由写操作重试逻辑重建会话。
-        throw const DouyinApiException('UPSTREAM_8', '登录会话已失效，请重新登录后再试');
+        // MyDouyin：写接口 status 8 是 用户未登录，不是“去重建匿名会话再重试”。
+        throw const DouyinApiException(
+          'LOGIN_REQUIRED',
+          '抖音提示本次操作未登录（status 8），操作未生效；请确认登录状态后再试',
+          retryAfter: 30,
+        );
       }
       if (write && hasRiskHeader) {
         throw const DouyinApiException(
           'VERIFY_CHECK',
-          '操作被抖音风控拦截，请稍后在抖音网页完成验证再试',
+          '操作被抖音风控拦截，请在抖音窗口完成验证后再试',
+          retryAfter: 45,
+        );
+      }
+      if (statusCode == 2483 && hasUserCookie) {
+        throw DouyinApiException(
+          'UPSTREAM_2483',
+          riskAware
+              ? '抖音要求完成安全验证后才能搜索，请在抖音窗口完成验证后重试'
+              : '抖音要求安全验证后才能读取该内容，请稍后重试或完成网页验证',
         );
       }
       throw DouyinApiException(
@@ -2136,7 +2698,7 @@ class DouyinWebApi {
     return envelope;
   }
 
-  Map<String, String> _headers({bool authed = false, String path = ''}) {
+  Map<String, String> _headers() {
     final cookie = _cookieHeaderValue();
     final uifid =
         _cookies['UIFID'] ??
@@ -2144,16 +2706,13 @@ class DouyinWebApi {
         _userCookies['UIFID'] ??
         _userCookies['UIFID_TEMP'] ??
         '';
-    final headers = <String, String>{
+    // 直连 HTTP 不发送自制的 x-tt-session-dtrait / bd-ticket-guard 头：
+    // MyDouyin 实测伪 dtrait 或错误票据签名会导致空响应并连带登出会话。
+    return <String, String>{
       'User-Agent': _userAgent,
       'Referer': 'https://www.douyin.com/?recommend=1',
       'Accept': 'application/json, text/plain, */*',
       'Accept-Language': 'zh-CN,zh;q=0.9',
-      'x-tt-argus': '1',
-      'Origin': 'https://www.douyin.com',
-      'sec-fetch-site': 'same-origin',
-      'sec-fetch-mode': 'cors',
-      'sec-fetch-dest': 'empty',
       'sec-ch-ua-platform': '"Windows"',
       'sec-ch-ua-mobile': '?0',
       'sec-ch-ua':
@@ -2163,16 +2722,64 @@ class DouyinWebApi {
       // （含 s_v_web_id / UIFID / msToken）交给同源代理转发。
       if (cookie.isNotEmpty) 'x-douyin-cookie': cookie,
       if (uifid.isNotEmpty) 'uifid': uifid,
+      if (uifid.isNotEmpty) 'x-tt-argus': '1',
     };
-    if (authed) {
-      // 登录态请求补上会话环境指纹与票据签名头，与 douyin-tv 保持一致。
-      final dtrait = _sessionDtrait ??= DouyinDtrait.build() ?? '';
-      if (dtrait.isNotEmpty) {
-        headers['x-tt-session-dtrait'] = dtrait;
+  }
+
+  void _absorbResponseCookies(http.Response response) {
+    final updates = <String, String>{
+      ..._parseSetCookieHeader(response.headers['set-cookie']),
+      ..._decodeCookieHeaderMap(response.headers['x-douyin-cookies']),
+    };
+    if (updates.isEmpty) return;
+
+    const userSessionKeys = {
+      'sessionid',
+      'sessionid_ss',
+      'sid_guard',
+      'sid_tt',
+      'uid_tt',
+      'passport_csrf_token',
+      'passport_csrf_token_default',
+      'odin_tt',
+      'msToken',
+      'ttwid',
+      's_v_web_id',
+      'UIFID',
+      'webid',
+    };
+    var userChanged = false;
+    var csrfChanged = false;
+    for (final entry in updates.entries) {
+      final name = entry.key;
+      final value = entry.value;
+      if (name.isEmpty || value.isEmpty) continue;
+      if (name == 's_v_web_id' && !value.startsWith('verify')) continue;
+      _cookies[name] = value;
+      if (_userCookies.containsKey(name) ||
+          (hasUserCookie && userSessionKeys.contains(name))) {
+        if (_userCookies[name] != value) {
+          _userCookies[name] = value;
+          userChanged = true;
+          if (name == 'passport_csrf_token') csrfChanged = true;
+        }
       }
-      headers.addAll(_ticketGuard.headersFor(path, sessionCookie: cookie));
     }
-    return headers;
+    if (userChanged) {
+      _userCookieRaw = _userCookies.entries
+          .where((entry) => entry.value.isNotEmpty)
+          .map((entry) => '${entry.key}=${entry.value}')
+          .join('; ');
+      if (csrfChanged) {
+        _csrfToken = '';
+        _csrfFetchedAt = null;
+      }
+      try {
+        onUserCookieChanged?.call(_userCookieRaw);
+      } catch (_) {
+        // 持久化失败不影响本次请求结果。
+      }
+    }
   }
 
   String _cookieHeaderValue() => _cookies.entries
@@ -2189,7 +2796,6 @@ class DouyinWebApi {
 
   Future<void> _bootstrap() async {
     _sessionReady = false;
-    _sessionDtrait = null;
     _cookies.clear();
     if (_userCookies['ttwid'] == null) {
       final ttwid = await _registerTtwid();
@@ -2205,7 +2811,7 @@ class DouyinWebApi {
     }
     final msToken = _userCookies['msToken'] ?? '';
     if (msToken.isEmpty) {
-      _cookies['msToken'] = _randomToken(120);
+      _cookies['msToken'] = _randomToken(107);
     }
     // 网页端每个请求都会带 s_v_web_id / UIFID；缺失时补一个稳定指纹，
     // 搜索等敏感接口缺它更容易被判定为异常会话。
@@ -2386,7 +2992,7 @@ class DouyinWebApi {
 
   static String _randomToken(int length) {
     const chars =
-        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789=';
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     final buffer = StringBuffer();
     for (var i = 0; i < length; i++) {
       buffer.write(chars[_random.nextInt(chars.length)]);
@@ -2416,8 +3022,68 @@ class DouyinWebApi {
   void close() => _client.close();
 }
 
+class _PageBridgeOffline implements Exception {
+  const _PageBridgeOffline(this.reason);
+  final String reason;
+}
+
 Map<String, dynamic> _map(dynamic value) {
   return value is Map<String, dynamic> ? value : <String, dynamic>{};
+}
+
+/// 解析 `x-douyin-cookies`（base64 JSON 键值表），兼容标准与 URL-safe base64。
+Map<String, String> _decodeCookieHeaderMap(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return const {};
+  try {
+    var text = raw.trim().replaceAll('-', '+').replaceAll('_', '/');
+    final pad = (4 - text.length % 4) % 4;
+    if (pad > 0) text = text.padRight(text.length + pad, '=');
+    final decoded = jsonDecode(utf8.decode(base64Decode(text)));
+    if (decoded is! Map) return const {};
+    return {
+      for (final entry in decoded.entries)
+        if ('${entry.key}'.isNotEmpty && '${entry.value ?? ''}'.isNotEmpty)
+          '${entry.key}': '${entry.value}',
+    };
+  } catch (_) {
+    return const {};
+  }
+}
+
+/// 解析 Set-Cookie（兼容原生 http 客户端把多条 Set-Cookie 合并为一行的情况）。
+/// 只提取非空值 Cookie，绝不把过期删除（Max-Age=0 / 空值）用于清掉 sessionid。
+Map<String, String> _parseSetCookieHeader(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return const {};
+  final map = <String, String>{};
+  const attrNames = {
+    'path',
+    'expires',
+    'max-age',
+    'domain',
+    'samesite',
+    'secure',
+    'httponly',
+    'priority',
+    'partitioned',
+  };
+  for (final segment in raw.split(RegExp(r',(?=\s*[A-Za-z0-9_-]+=)'))) {
+    final text = segment.trim();
+    if (RegExp(
+      r';\s*max-age=0(?:\s*;|\s*$)',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      continue;
+    }
+    final part = text.split(';').first.trim();
+    final index = part.indexOf('=');
+    if (index <= 0) continue;
+    final name = part.substring(0, index).trim();
+    final value = part.substring(index + 1).trim();
+    if (attrNames.contains(name.toLowerCase())) continue;
+    if (name.isEmpty || value.isEmpty) continue;
+    map[name] = value;
+  }
+  return map;
 }
 
 String _text(dynamic value) => value?.toString() ?? '';

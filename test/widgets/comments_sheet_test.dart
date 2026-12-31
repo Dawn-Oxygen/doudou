@@ -172,4 +172,292 @@ void main() {
     expect(field.controller?.text, '[捂脸]');
     expect(find.byTooltip('键盘'), findsOneWidget);
   });
+
+  testWidgets('支持回复评论与楼中楼，并携带正确的 reply 参数', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _ReplyApi();
+    final controller = AppController(api: api);
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppScope(
+            controller: controller,
+            child: const CommentsSheet(post: _post),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('顶层评论'), findsOneWidget);
+    await tester.tap(find.text('展开 1 条回复'));
+    await tester.pumpAndSettle();
+    expect(find.text('已有回复'), findsOneWidget);
+
+    // 回复楼中楼：replyId 指向主楼、replyToReplyId 指向被回复的回复。
+    await tester.tap(find.byKey(const ValueKey('comment_reply_r1')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('comment_reply_banner')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_reply_banner')),
+        matching: find.text('回复 @乙'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.enterText(find.byType(TextField), '楼中楼回复');
+    await tester.tap(find.byTooltip('发送评论'));
+    await tester.pumpAndSettle();
+
+    expect(api.receivedText, '楼中楼回复');
+    expect(api.receivedReplyId, 'c1');
+    expect(api.receivedReplyToReplyId, 'r1');
+    expect(find.byKey(const ValueKey('comment_reply_banner')), findsNothing);
+    expect(find.text('楼中楼回复'), findsOneWidget);
+    expect(find.text('回复已发布'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // 回复顶层评论：replyId 指向该评论，replyToReplyId 为空。
+    await tester.tap(find.byKey(const ValueKey('comment_reply_c1')));
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_reply_banner')),
+        matching: find.text('回复 @甲'),
+      ),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextField), '顶层回复');
+    await tester.tap(find.byTooltip('发送评论'));
+    await tester.pumpAndSettle();
+
+    expect(api.receivedText, '顶层回复');
+    expect(api.receivedReplyId, 'c1');
+    expect(api.receivedReplyToReplyId, isNull);
+
+    // 取消回复后输入框恢复普通评论提示。
+    await tester.tap(find.byKey(const ValueKey('comment_reply_c1')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('comment_reply_cancel')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('comment_reply_banner')), findsNothing);
+  });
+
+  testWidgets('评论与回复点赞调用写接口，成功后更新计数，失败保留原状', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _LikeApi();
+    final controller = AppController(api: api);
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppScope(
+            controller: controller,
+            child: const CommentsSheet(post: _post),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 顶层评论 c1 初始为已点赞（user_digged），计数显示 2。
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_like_c1')),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('comment_like_c1')));
+    await tester.pumpAndSettle();
+    expect(api.likeCalls.last, ('post-1', 'c1', false, false));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_like_c1')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+
+    // 回复 r1 使用 level=3 的点赞路径。
+    await tester.tap(find.text('展开 1 条回复'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('comment_like_r1')));
+    await tester.pumpAndSettle();
+    expect(api.likeCalls.last, ('post-1', 'r1', true, true));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_like_r1')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+
+    // 接口失败时不翻转本地状态，并提示原因。
+    api.failNext = true;
+    await tester.tap(find.byKey(const ValueKey('comment_like_c1')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('comment_like_c1')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('抖音限制了本次操作频率'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+}
+
+class _LikeApi extends DouyinWebApi {
+  _LikeApi() : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  final likeCalls = <(String, String, bool, bool)>[];
+  bool failNext = false;
+
+  @override
+  Future<VideoPage> fetchFeed({int count = 12}) async =>
+      const VideoPage(items: [], cursor: null, hasMore: false);
+
+  @override
+  Future<List<DouyinEmoji>> fetchEmojis({bool force = false}) async => const [];
+
+  @override
+  Future<CommentPage> fetchComments(VideoPost post, {String? cursor}) async =>
+      const CommentPage(
+        items: [
+          PostComment(
+            id: 'c1',
+            text: '已点赞评论',
+            author: VideoAuthor(id: 'u1', nickname: '甲', avatarUrl: ''),
+            likeCount: 2,
+            replyCount: 1,
+            createdAt: null,
+            liked: true,
+          ),
+        ],
+        cursor: null,
+        hasMore: false,
+      );
+
+  @override
+  Future<CommentPage> fetchCommentReplies(
+    PostComment comment, {
+    VideoPost? post,
+    String? cursor,
+  }) async => CommentPage(
+    items: const [
+      PostComment(
+        id: 'r1',
+        text: '回复',
+        author: VideoAuthor(id: 'u2', nickname: '乙', avatarUrl: ''),
+        likeCount: 0,
+        replyCount: 0,
+        createdAt: null,
+        parentId: 'c1',
+      ),
+    ],
+    cursor: null,
+    hasMore: false,
+  );
+
+  @override
+  Future<void> likeComment(
+    String awemeId,
+    String commentId,
+    bool like, {
+    bool reply = false,
+  }) async {
+    if (failNext) {
+      failNext = false;
+      throw const DouyinApiException('RISK_LIMIT', '抖音限制了本次操作频率');
+    }
+    likeCalls.add((awemeId, commentId, like, reply));
+  }
+}
+
+class _ReplyApi extends DouyinWebApi {
+  _ReplyApi()
+    : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  String? receivedText;
+  String? receivedReplyId;
+  String? receivedReplyToReplyId;
+
+  @override
+  Future<VideoPage> fetchFeed({int count = 12}) async =>
+      const VideoPage(items: [], cursor: null, hasMore: false);
+
+  @override
+  Future<List<DouyinEmoji>> fetchEmojis({bool force = false}) async => const [];
+
+  @override
+  Future<CommentPage> fetchComments(VideoPost post, {String? cursor}) async =>
+      const CommentPage(
+        items: [
+          PostComment(
+            id: 'c1',
+            text: '顶层评论',
+            author: VideoAuthor(id: 'u1', nickname: '甲', avatarUrl: ''),
+            likeCount: 2,
+            replyCount: 1,
+            createdAt: null,
+          ),
+        ],
+        cursor: null,
+        hasMore: false,
+      );
+
+  @override
+  Future<CommentPage> fetchCommentReplies(
+    PostComment comment, {
+    VideoPost? post,
+    String? cursor,
+  }) async => CommentPage(
+    items: [
+      PostComment(
+        id: 'r1',
+        text: '已有回复',
+        author: const VideoAuthor(id: 'u2', nickname: '乙', avatarUrl: ''),
+        likeCount: 0,
+        replyCount: 0,
+        createdAt: null,
+        parentId: comment.id,
+      ),
+    ],
+    cursor: null,
+    hasMore: false,
+  );
+
+  @override
+  Future<PostComment?> publishComment(
+    String awemeId,
+    String text, {
+    String? replyId,
+    String? replyToReplyId,
+  }) async {
+    receivedText = text;
+    receivedReplyId = replyId;
+    receivedReplyToReplyId = replyToReplyId;
+    return PostComment(
+      id: 'new-reply-$text',
+      text: text,
+      author: const VideoAuthor(id: 'me', nickname: '我', avatarUrl: ''),
+      likeCount: 0,
+      replyCount: 0,
+      createdAt: null,
+    );
+  }
 }

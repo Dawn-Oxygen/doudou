@@ -9,7 +9,9 @@ import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/login_sheet.dart';
 import '../widgets/ui_kit.dart';
+import 'author_screen.dart';
 import 'im_chat_screen.dart';
+import 'video_feed_screen.dart';
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({super.key});
@@ -120,9 +122,16 @@ class _MessagesScreenState extends State<MessagesScreen>
     final controller = AppScope.of(context);
     if (!controller.hasCookie) return;
     if (_tabs.index == 0) {
+      unawaited(controller.loadNoticeUnread());
       await controller.loadConversations(force: force);
     } else {
-      await controller.loadNotices(force: force);
+      // 先读未读数，有未读时同一请求带上 is_mark_read=1 标为已读。
+      await controller.loadNoticeUnread();
+      if (!mounted) return;
+      await controller.loadNotices(
+        force: force,
+        markRead: controller.unreadNotices > 0,
+      );
     }
   }
 
@@ -161,9 +170,20 @@ class _MessagesScreenState extends State<MessagesScreen>
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: TabBar(
               controller: _tabs,
-              tabs: const [
-                Tab(text: '私信'),
-                Tab(text: '通知'),
+              tabs: [
+                const Tab(text: '私信'),
+                Tab(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('通知'),
+                      if (controller.unreadNotices > 0) ...[
+                        const SizedBox(width: AppTheme.spaceSm),
+                        CountBadge(count: controller.unreadNotices),
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -551,78 +571,159 @@ class _NoticeList extends StatelessWidget {
 
   final AppController controller;
 
+  static const _groups = <(int, String)>[
+    (700, '全部'),
+    (2, '评论'),
+    (3, '点赞'),
+    (401, '粉丝'),
+    (601, '@我'),
+  ];
+
+  Future<void> _openNotice(BuildContext context, DouyinNotice notice) async {
+    final awemeId = notice.awemeId;
+    if (awemeId.isNotEmpty) {
+      try {
+        final post = await controller.api.fetchPost(
+          'https://www.douyin.com/video/$awemeId',
+        );
+        if (!context.mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => VideoFeedScreen(posts: [post]),
+          ),
+        );
+        return;
+      } catch (_) {
+        if (!context.mounted) return;
+        showAppSnackBar(context, '对应作品暂时无法打开，已改为查看对方主页');
+      }
+    }
+    final secUid = notice.secUid;
+    if (secUid.isEmpty || !context.mounted) return;
+    await showAuthorScreen(
+      context,
+      VideoAuthor(
+        id: secUid,
+        uid: notice.userId,
+        nickname: notice.actorName.isNotEmpty ? notice.actorName : notice.title,
+        avatarUrl: notice.avatar,
+        webUrl: 'https://www.douyin.com/user/$secUid',
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final groupBar = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+      child: Row(
+        children: [
+          for (final (group, label) in _groups) ...[
+            ChoiceChip(
+              key: ValueKey('notice_group_$group'),
+              label: Text(label),
+              selected: controller.noticeGroup == group,
+              showCheckmark: false,
+              onSelected: (_) {
+                if (controller.noticeGroup == group) return;
+                unawaited(controller.loadNotices(group: group, force: true));
+              },
+            ),
+            const SizedBox(width: 8),
+          ],
+        ],
+      ),
+    );
+
+    Widget body;
     if (controller.loadingNotices && controller.notices.isEmpty) {
-      return const LoadingState(label: '正在读取通知…');
-    }
-    if (controller.noticesError != null && controller.notices.isEmpty) {
-      return ErrorState(
+      body = const LoadingState(label: '正在读取通知…');
+    } else if (controller.noticesError != null && controller.notices.isEmpty) {
+      body = ErrorState(
         message: controller.noticesError!,
         onRetry: () => controller.loadNotices(force: true),
       );
-    }
-    if (controller.notices.isEmpty) {
-      return const EmptyState(
+    } else if (controller.notices.isEmpty) {
+      body = const EmptyState(
         icon: Icons.notifications_none_rounded,
         title: '暂时没有新通知',
         message: '点赞、评论和关注提醒会显示在这里。',
       );
-    }
-    return RefreshIndicator(
-      onRefresh: () => controller.loadNotices(force: true),
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        itemCount: controller.notices.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (context, index) {
-          final notice = controller.notices[index];
-          return SurfaceCard(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                NetworkAvatar(url: notice.avatar, size: 42),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              notice.title.isEmpty ? '抖音通知' : notice.title,
-                              style: Theme.of(context).textTheme.titleSmall,
+    } else {
+      body = RefreshIndicator(
+        onRefresh: () => controller.loadNotices(force: true),
+        child: ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          itemCount: controller.notices.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 10),
+          itemBuilder: (context, index) {
+            final notice = controller.notices[index];
+            final openable =
+                notice.awemeId.isNotEmpty || notice.secUid.isNotEmpty;
+            final colors = Theme.of(context).colorScheme;
+            return SurfaceCard(
+              onTap: openable ? () => _openNotice(context, notice) : null,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  NetworkAvatar(url: notice.avatar, size: 42),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                notice.title.isEmpty ? '抖音通知' : notice.title,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
                             ),
-                          ),
-                          if (notice.createdAt != null)
-                            Text(
-                              formatRelativeTime(notice.createdAt),
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                        ],
-                      ),
-                      if (notice.content.isNotEmpty) ...[
-                        const SizedBox(height: 5),
-                        Text(
-                          notice.content,
-                          style: Theme.of(context).textTheme.bodyMedium,
+                            if (notice.createdAt != null)
+                              Text(
+                                formatRelativeTime(notice.createdAt),
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: colors.onSurfaceVariant),
+                              ),
+                          ],
                         ),
+                        if (notice.content.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            notice.content,
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+                  if (openable) ...[
+                    const SizedBox(width: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        groupBar,
+        Expanded(child: body),
+      ],
     );
   }
 }

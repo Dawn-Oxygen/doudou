@@ -15,28 +15,6 @@ Future<bool> _ensureCookie(BuildContext context) async {
   return false;
 }
 
-Future<void> showCloudCollectionScreen(BuildContext context) async {
-  if (!await _ensureCookie(context) || !context.mounted) return;
-  await Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => RemotePostsScreen(
-        title: '抖音收藏',
-        loader: (controller, cursor) =>
-            controller.api.fetchCollectedPosts(cursor: cursor),
-        emptyText: '账号还没有收藏作品\n收藏后会同步显示在这里',
-        header: const _CloudNote('来自抖音账号的云端收藏'),
-        actions: [
-          IconButton(
-            onPressed: () => showCloudFoldersScreen(context),
-            icon: const Icon(Icons.folder_copy_outlined),
-            tooltip: '收藏夹',
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
 Future<void> showCloudHistoryScreen(BuildContext context) async {
   if (!await _ensureCookie(context) || !context.mounted) return;
   await Navigator.of(context).push(

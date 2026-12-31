@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/video_post.dart';
-import '../services/douyin_web_api.dart';
 import '../services/video_preloader.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -28,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _lastDynamicPostId;
   VideoPreloader? _preloader;
   bool _preloadScheduled = false;
+  int _seenFeedResetTick = 0;
 
   /// 「推荐」分段按钮的标签，用于识别双击位置。
   final _recommendTabKey = GlobalKey();
@@ -133,6 +133,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
     final posts = _postsFor(controller);
+    if (controller.feedResetTick != _seenFeedResetTick) {
+      _seenFeedResetTick = controller.feedResetTick;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _followingTab = false;
+          _currentPage = 0;
+          _lastDynamicPostId = null;
+        });
+        if (_pageController.hasClients) _pageController.jumpToPage(0);
+      });
+    }
     _syncDynamicColor(controller, posts);
     _schedulePreload(posts);
     if (_followingTab &&
@@ -506,125 +518,6 @@ class _HomeLoading extends StatelessWidget {
             label,
             style: Theme.of(context).textTheme.bodyMedium
                 ?.copyWith(color: AppTheme.onOverlayVariant),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-Future<void> showImportVideoSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    showDragHandle: true,
-    builder: (_) => const _ImportVideoSheet(),
-  );
-}
-
-class _ImportVideoSheet extends StatefulWidget {
-  const _ImportVideoSheet();
-
-  @override
-  State<_ImportVideoSheet> createState() => _ImportVideoSheetState();
-}
-
-class _ImportVideoSheetState extends State<_ImportVideoSheet> {
-  final _textController = TextEditingController();
-  String? _error;
-
-  @override
-  void dispose() {
-    _textController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _import() async {
-    final url = _textController.text.trim();
-    if (url.isEmpty) {
-      setState(() => _error = '请先粘贴抖音视频链接或分享文案');
-      return;
-    }
-    setState(() => _error = null);
-    final app = AppScope.of(context);
-    try {
-      final count = await app.importVideo(url);
-      if (!mounted) return;
-      Navigator.pop(context);
-      showAppSnackBar(context, '解析成功，已加载 $count 条可播放作品');
-    } on DouyinApiException catch (error) {
-      if (mounted) setState(() => _error = error.message);
-    } catch (_) {
-      if (mounted) setState(() => _error = '网络连接失败，请稍后重试');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final busy = AppScope.of(context).busy;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        0,
-        20,
-        MediaQuery.viewInsetsOf(context).bottom + 24,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('导入抖音作品', style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 8),
-          Text(
-            '粘贴视频链接或完整分享文案，直接通过抖音 Web 接口解析作品和相关推荐。',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 20),
-          TextField(
-            controller: _textController,
-            minLines: 2,
-            maxLines: 4,
-            autofocus: true,
-            decoration: InputDecoration(
-              hintText: 'https://www.douyin.com/video/…',
-              errorText: _error,
-              prefixIcon: const Icon(Icons.link_rounded),
-              suffixIcon: IconButton(
-                onPressed: () async {
-                  final data = await Clipboard.getData(Clipboard.kTextPlain);
-                  _textController.text = data?.text ?? '';
-                },
-                icon: const Icon(Icons.content_paste_rounded),
-                tooltip: '从剪贴板粘贴',
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: busy ? null : _import,
-              icon: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download_rounded),
-              label: Text(busy ? '正在解析，可能需要几十秒…' : '解析并播放'),
-            ),
-          ),
-          TextButton.icon(
-            onPressed: () => showSettingsScreen(context),
-            icon: const Icon(Icons.settings_outlined, size: 18),
-            label: const Text('查看接口设置'),
           ),
         ],
       ),

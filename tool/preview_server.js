@@ -9,6 +9,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { DouyinPageBridge } = require('./douyin_page_bridge');
+
+const pageBridge = new DouyinPageBridge();
 
 const ROOT = path.resolve(__dirname, '..', 'build', 'web');
 const PORT = Number(process.env.PORT || 8080);
@@ -59,6 +62,125 @@ function json(res, status, body) {
     'cache-control': 'no-store',
   });
   res.end(JSON.stringify(body));
+}
+
+function encodeCookiesHeader(cookies) {
+  const clean = {};
+  for (const [k, v] of Object.entries(cookies || {})) {
+    if (k && typeof v === 'string' && v) clean[k] = v;
+  }
+  return Buffer.from(JSON.stringify(clean), 'utf8').toString('base64');
+}
+
+function jsonWithCookies(res, status, body, cookies) {
+  const payload = JSON.stringify(body);
+  cors(res);
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  };
+  if (cookies && Object.keys(cookies).length) {
+    headers['x-douyin-cookies'] = encodeCookiesHeader(cookies);
+  }
+  res.writeHead(status, headers);
+  res.end(payload);
+}
+
+async function readJsonBody(req) {
+  const raw = await readBody(req);
+  if (!raw.length) return {};
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+async function handlePageBridge(req, res, url) {
+  const route = url.pathname;
+  try {
+    if (route === '/__douyin/page/status') {
+      const start = url.searchParams.get('start') === '1';
+      const status = await pageBridge.status({ start });
+      jsonWithCookies(
+        res,
+        200,
+        {
+          ok: true,
+          available: Boolean(status.available),
+          started: Boolean(status.started),
+          ready: Boolean(status.ready),
+          writeReady: Boolean(status.writeReady),
+          signedIn: Boolean(status.signedIn),
+          browser: status.browser || '',
+          error: status.error || '',
+        },
+        status.cookies || {},
+      );
+      return;
+    }
+    if (route === '/__douyin/page/open' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object') {
+        json(res, 400, { ok: false, message: '请求体不是有效 JSON' });
+        return;
+      }
+      const result = await pageBridge.openWindow({
+        url: typeof body.url === 'string' && body.url ? body.url : 'https://www.douyin.com/',
+        cookies: body.cookies && typeof body.cookies === 'object' ? body.cookies : null,
+      });
+      jsonWithCookies(res, 200, { ok: true }, result.cookies || {});
+      return;
+    }
+    if (route === '/__douyin/page/pull') {
+      const cookies = await pageBridge.pullCookies();
+      jsonWithCookies(res, 200, { ok: true, signedIn: Boolean(cookies.sessionid || cookies.sessionid_ss) }, cookies);
+      return;
+    }
+    if (route === '/__douyin/page/fetch' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || typeof body.url !== 'string') {
+        json(res, 400, { ok: false, code: 'BAD_REQUEST', message: '缺少页面请求地址' });
+        return;
+      }
+      const result = await pageBridge.fetchInPage({
+        url: body.url,
+        method: body.method || (body.write ? 'POST' : 'GET'),
+        body: typeof body.body === 'string' ? body.body : '',
+        contentType: typeof body.contentType === 'string' ? body.contentType : undefined,
+        write: Boolean(body.write),
+        csrfDowngrade: Boolean(body.csrfDowngrade),
+        verifyUrl: typeof body.verifyUrl === 'string' ? body.verifyUrl : undefined,
+        cookies: body.cookies && typeof body.cookies === 'object' ? body.cookies : {},
+      });
+      jsonWithCookies(
+        res,
+        200,
+        {
+          ok: true,
+          http: result.http || 0,
+          code: result.code,
+          text: typeof result.text === 'string' ? result.text : '',
+          verify: Boolean(result.verify),
+          passport: result.passport || '',
+          bdturing: result.bdturing || '',
+          notReady: Boolean(result.notReady),
+          networkError: Boolean(result.networkError),
+          finalUrl: result.finalUrl || '',
+        },
+        result.cookies || {},
+      );
+      return;
+    }
+    json(res, 404, { ok: false, message: '未知页面桥接口' });
+  } catch (error) {
+    const status = error && error.code === 'NO_BROWSER' ? 503 : 502;
+    json(res, status, {
+      ok: false,
+      code: (error && error.code) || 'BRIDGE_ERROR',
+      message: String((error && error.message) || error),
+    });
+  }
 }
 
 function readBody(req) {
@@ -292,15 +414,18 @@ async function handleApi(
 
   const referer =
     req.headers['x-douyin-referer'] || 'https://www.douyin.com/?recommend=1';
+  const isWriteHost = upstreamOrigin !== 'https://www.douyin.com';
   const headers = {
     'User-Agent': UA,
     Referer: referer,
-    Origin: 'https://www.douyin.com',
     Accept: 'application/json, text/plain, */*',
     'Accept-Language': 'zh-CN,zh;q=0.9',
     'Accept-Encoding': 'identity',
-    'x-tt-argus': '1',
-    'sec-fetch-site': 'same-origin',
+    // 同源 GET 不带 Origin；跨子域写请求与 POST 带 Origin。
+    ...(isWriteHost || (req.method !== 'GET' && req.method !== 'HEAD')
+      ? { Origin: 'https://www.douyin.com' }
+      : {}),
+    'sec-fetch-site': isWriteHost ? 'same-site' : 'same-origin',
     'sec-fetch-mode': 'cors',
     'sec-fetch-dest': 'empty',
     'sec-ch-ua-platform': '"Windows"',
@@ -309,6 +434,12 @@ async function handleApi(
     Cookie: cookies.join('; '),
     ...forwarded,
   };
+  // MyDouyin：网关校验顺序是先 uifid 再 x-tt-argus，两者同时存在或同时省略。
+  if (forwarded.uifid) {
+    headers['x-tt-argus'] = '1';
+  } else {
+    delete headers['x-tt-argus'];
+  }
   if (body !== undefined) {
     headers['Content-Type'] = req.headers['content-type'] || 'application/x-www-form-urlencoded';
   }
@@ -316,13 +447,19 @@ async function handleApi(
     method: req.method,
     headers,
     body,
-    redirect: 'follow',
+    redirect: isWriteHost ? 'manual' : 'follow',
     signal: AbortSignal.timeout(30000),
   });
   const buffer = Buffer.from(await upstream.arrayBuffer());
   cors(res);
   const issuedToken = upstream.headers.get('x-ms-token');
   if (issuedToken) res.setHeader('x-ms-token', issuedToken);
+  // 服务端在响应 Set-Cookie 中轮换 sessionid / sid_guard / msToken 时必须回传客户端，
+  // 否则客户端继续拿旧 Cookie 请求会被判掉线。
+  const renewed = collectUpstreamCookies(upstream);
+  if (Object.keys(renewed).length) {
+    res.setHeader('x-douyin-cookies', encodeCookiesHeader(renewed));
+  }
   for (const name of [
     'x-tt-verify-passport-decision',
     'x-vc-bdturing-parameters',
@@ -346,7 +483,9 @@ function collectUpstreamCookies(upstream) {
       : [upstream.headers.get('set-cookie') || ''];
   const map = {};
   for (const line of lines) {
-    for (const part of String(line).split(/,(?=\s*[A-Za-z0-9_-]+=)/)) {
+    const text = String(line);
+    if (/;\s*max-age=0(?:\s*;|\s*$)/i.test(text)) continue;
+    for (const part of text.split(/,(?=\s*[A-Za-z0-9_-]+=)/)) {
       const match = part.match(/^\s*([A-Za-z0-9_-]+)=([^;]*)/);
       if (match && match[1] && match[2]) map[match[1]] = match[2];
     }
@@ -499,6 +638,10 @@ async function handle(req, res) {
   }
   const url = new URL(req.url, `http://${HOST}:${PORT}`);
   try {
+    if (url.pathname.startsWith('/__douyin/page/')) {
+      await handlePageBridge(req, res, url);
+      return;
+    }
     if (url.pathname === '/ttwid/union/register/') {
       await handleTtwid(res);
       return;
@@ -561,7 +704,7 @@ if (!fs.existsSync(path.join(ROOT, 'index.html'))) {
   process.exit(1);
 }
 
-http
+const server = http
   .createServer(handle)
   .listen(PORT, HOST, () => {
     console.log(`抖抖 Web 预览：http://127.0.0.1:${PORT}`);
@@ -577,4 +720,24 @@ http
       console.log(`监听地址：http://${HOST}:${PORT}`);
     }
     console.log('同源代理已启用：/aweme、/hj、/ttwid、/webid、/resolve、/media');
+    console.log('抖音页面签名桥：/__douyin/page/*（写请求与风控回退走真实抖音页面）');
   });
+
+let shuttingDown = false;
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const done = () => process.exit(0);
+    Promise.resolve()
+      .then(() => pageBridge.dispose())
+      .catch(() => {})
+      .then(() => server.close(done));
+    setTimeout(done, 5000).unref();
+  });
+}
+process.on('exit', () => {
+  try {
+    pageBridge.disposeSync();
+  } catch (_) {}
+});

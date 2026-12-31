@@ -35,10 +35,14 @@ http.Response _json(Object body) => http.Response.bytes(
   headers: {'content-type': 'application/json; charset=utf-8'},
 );
 
-DouyinWebApi _api(http.Client client) => DouyinWebApi(
-  client: client,
-  signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
-);
+DouyinWebApi _api(http.Client client) {
+  final api = DouyinWebApi(
+    client: client,
+    signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+  );
+  api.writeRetryDelay = Duration.zero;
+  return api;
+}
 
 void main() {
   test('建立匿名会话并为推荐流请求签名', () async {
@@ -704,7 +708,30 @@ void main() {
     expect(request.url.queryParameters['need_filter_settings'], '0');
   });
 
-  test('搜索遇到 2483 时提示登录 Cookie', () async {
+  test('已登录搜索遇到 2483 按风控验证处理而非宣判 Cookie 失效', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      return _json({'status_code': 2483});
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await expectLater(
+      api.searchVideos('猫咪'),
+      throwsA(
+        isA<DouyinApiException>()
+            .having((error) => error.code, 'code', 'VERIFY_CHECK')
+            .having((error) => error.message, 'message', contains('验证')),
+      ),
+    );
+    expect(api.hasUserCookie, isTrue);
+    expect(api.userCookie, contains('sessionid=user-session'));
+  });
+
+  test('匿名搜索遇到 2483 仍明确提示需要登录 Cookie', () async {
     final client = MockClient((request) async {
       if (request.url.host == 'ttwid.bytedance.com') {
         return http.Response(
@@ -722,16 +749,13 @@ void main() {
     });
     final api = _api(client);
     addTearDown(api.close);
-    api.setUserCookie('sessionid=user-session');
 
     await expectLater(
       api.searchVideos('猫咪'),
       throwsA(
-        isA<DouyinApiException>().having(
-          (error) => error.message,
-          'message',
-          contains('Cookie'),
-        ),
+        isA<DouyinApiException>()
+            .having((error) => error.code, 'code', 'UPSTREAM_2483')
+            .having((error) => error.message, 'message', contains('Cookie')),
       ),
     );
   });
@@ -1257,6 +1281,48 @@ void main() {
       (request) => request.url.path == '/aweme/v1/web/notice/',
     );
     expect(noticeRequest.url.queryParameters['notice_group'], '700');
+    expect(noticeRequest.url.queryParameters['is_mark_read'], '0');
+  });
+
+  test('通知支持按分组读取、服务端已读标记与未读数汇总', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/notice/') {
+        return _json({'status_code': 0, 'notice_list_v2': const []});
+      }
+      if (request.url.path == '/aweme/v1/web/notice/count/') {
+        return _json({
+          'status_code': 0,
+          'notice_count': [
+            {'group': 700, 'count': 3},
+            {'group': 960, 'count': 2},
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.fetchNotices(group: 2, markRead: true);
+    final readRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/notice/',
+    );
+    expect(readRequest.url.queryParameters['notice_group'], '2');
+    expect(readRequest.url.queryParameters['is_mark_read'], '1');
+
+    final unread = await api.fetchNoticeUnreadCount();
+    expect(unread, 5);
+    final countRequest = captured.firstWhere(
+      (request) => request.url.path == '/aweme/v1/web/notice/count/',
+    );
+    expect(countRequest.url.queryParameters['is_new_notice'], '1');
+    expect(countRequest.url.queryParameters['need_social_count'], '1');
   });
 
   test('批量读取私信联系人备注', () async {
@@ -1334,17 +1400,17 @@ void main() {
     );
     expect(request.method, 'POST');
     expect(request.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
-    expect(request.headers['x-tt-session-dtrait'], isNotEmpty);
-    expect(request.headers['bd-ticket-guard-version'], '2');
-    expect(request.headers['bd-ticket-guard-web-version'], '2');
-    final publicKey = base64Decode(
-      request.headers['bd-ticket-guard-ree-public-key']!,
-    );
-    expect(publicKey, hasLength(65));
-    expect(publicKey.first, 0x04);
+    // 直连 HTTP 绝不发伪造 dtrait / 自制票据头（MyDouyin 实测会导致登出）。
+    expect(request.headers['x-tt-session-dtrait'], isNull);
+    expect(request.headers['bd-ticket-guard-version'], isNull);
+    expect(request.headers['bd-ticket-guard-client-data'], isNull);
+    expect(request.headers['bd-ticket-guard-ree-public-key'], isNull);
     expect(request.url.host, 'www-hj.douyin.com');
     expect(request.url.queryParameters.containsKey('aweme_id'), isFalse);
-    expect(request.url.queryParameters.containsKey('verifyFp'), isFalse);
+    final verifyFp = request.url.queryParameters['verifyFp']!;
+    expect(verifyFp, startsWith('verify_'));
+    expect(request.url.queryParameters['fp'], verifyFp);
+    expect(request.headers['cookie'], contains('s_v_web_id=$verifyFp'));
     expect(request.url.queryParameters['version_code'], '170400');
     expect(request.url.queryParameters['version_name'], '17.4.0');
     expect(request.url.queryParameters['pc_client_type'], '1');
@@ -1430,6 +1496,49 @@ void main() {
     );
   });
 
+  test('评论点赞走 comment/digg：参数放 query，digg_type 1/2，level 1/3', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/comment/digg') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.likeComment('7372484719360687401', 'c-1', true);
+    await api.likeComment('7372484719360687401', 'r-1', false, reply: true);
+    final requests = captured
+        .where((request) => request.url.path == '/aweme/v1/web/comment/digg')
+        .toList();
+    expect(requests, hasLength(2));
+    final like = requests.first;
+    expect(like.method, 'POST');
+    expect(like.url.host, 'www-hj.douyin.com');
+    expect(like.body, isEmpty);
+    expect(like.url.queryParameters['cid'], 'c-1');
+    expect(like.url.queryParameters['aweme_id'], '7372484719360687401');
+    expect(like.url.queryParameters['digg_type'], '1');
+    expect(like.url.queryParameters['level'], '1');
+    expect(like.url.queryParameters['channel_id'], '0');
+    expect(like.url.queryParameters['app_name'], 'aweme');
+    expect(like.url.queryParameters['item_type'], '0');
+    expect(like.url.queryParameters['enter_from'], 'video_detail');
+    expect(like.url.queryParameters['previous_page'], 'video_detail');
+    expect(like.url.queryParameters['a_bogus'], isNotEmpty);
+    expect(like.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    final unlike = requests.last;
+    expect(unlike.url.queryParameters['cid'], 'r-1');
+    expect(unlike.url.queryParameters['digg_type'], '2');
+    expect(unlike.url.queryParameters['level'], '3');
+  });
+
   test('收藏走 aweme/collect 表单并支持图文 aweme_type=68', () async {
     final captured = <http.Request>[];
     final client = MockClient((request) async {
@@ -1453,8 +1562,9 @@ void main() {
     expect(primary.method, 'POST');
     expect(primary.url.host, 'www-hj.douyin.com');
     expect(primary.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
-    expect(primary.headers['x-tt-session-dtrait'], isNotEmpty);
-    expect(primary.url.queryParameters.containsKey('verifyFp'), isFalse);
+    expect(primary.headers['x-tt-session-dtrait'], isNull);
+    expect(primary.headers['bd-ticket-guard-client-data'], isNull);
+    expect(primary.url.queryParameters['verifyFp'], isNotEmpty);
     expect(primary.url.queryParameters['version_code'], '170400');
     expect(Uri.splitQueryString(primary.body), {
       'action': '1',
@@ -1515,10 +1625,12 @@ void main() {
       (request) => request.url.path == '/aweme/v1/web/commit/follow/user/',
     );
     expect(follow.method, 'POST');
-    expect(follow.url.host, 'www-hj.douyin.com');
+    // 与 MyDouyin followEndpoint 一致走主域 www.douyin.com。
+    expect(follow.url.host, 'www.douyin.com');
     expect(follow.headers['x-secsdk-csrf-token'], 'DOWNGRADE');
+    expect(follow.headers['x-tt-session-dtrait'], isNull);
     expect(follow.headers['referer'], 'https://www.douyin.com/user/sec-author');
-    expect(follow.url.queryParameters.containsKey('verifyFp'), isFalse);
+    expect(follow.url.queryParameters['verifyFp'], isNotEmpty);
     expect(follow.url.queryParameters['version_code'], '170400');
     expect(Uri.splitQueryString(follow.body), {
       'user_id': '123456789',
@@ -1665,16 +1777,25 @@ void main() {
     );
   });
 
-  test('写接口空响应视为未确认，并识别风控响应头', () async {
-    var calls = 0;
+  test('写接口普通空响应有限重试，评论绝不重试，风控响应头立即停手并冷却', () async {
+    var diggCalls = 0;
+    var commentCalls = 0;
     final client = MockClient((request) async {
-      if (request.url.host == 'mcs.zijieapi.com') {
+      if (request.url.host == 'mcs.zijieapi.com' ||
+          request.url.path == '/webid') {
         return _json({'e': 0, 'web_id': 'webid-123'});
       }
-      calls += 1;
-      if (calls == 1) {
+      if (request.method == 'HEAD' ||
+          request.url.path.startsWith('/service/')) {
         return http.Response('', 200);
       }
+      if (request.url.path == '/aweme/v1/web/comment/publish') {
+        commentCalls += 1;
+        return http.Response('', 200);
+      }
+      expect(request.url.path, '/aweme/v1/web/commit/item/digg/');
+      diggCalls += 1;
+      if (diggCalls <= 3) return http.Response('', 200);
       return http.Response(
         '',
         200,
@@ -1695,16 +1816,34 @@ void main() {
         ),
       ),
     );
+    expect(diggCalls, 3);
+
+    await expectLater(
+      api.publishComment('7372484719360687401', 'hi'),
+      throwsA(isA<DouyinApiException>()),
+    );
+    expect(commentCalls, 1);
+
+    await expectLater(
+      api.likePost('7372484719360687401', true),
+      throwsA(
+        isA<DouyinApiException>()
+            .having((error) => error.code, 'code', 'VERIFY_CHECK')
+            .having((error) => error.message, 'message', contains('人机验证')),
+      ),
+    );
+    final beforeBlockedRetry = diggCalls;
     await expectLater(
       api.likePost('7372484719360687401', true),
       throwsA(
         isA<DouyinApiException>().having(
-          (error) => error.message,
-          'message',
-          contains('人机验证'),
+          (error) => error.code,
+          'code',
+          'VERIFY_COOLDOWN',
         ),
       ),
     );
+    expect(diggCalls, beforeBlockedRetry);
   });
 
   test('拉取私信动态表情策略配置并解析筛选可用表情', () async {
@@ -2013,7 +2152,7 @@ void main() {
     expect(page.searchId, 'live-impr-1');
   });
 
-  test('写请求响应携带票据后，后续写接口自动附上 client-data 签名', () async {
+  test('直连请求即使捕获票据也不在 HTTP 层附加自制 client-data 与 dtrait 头', () async {
     final captured = <http.Request>[];
     final serverData = base64Encode(
       utf8.encode(jsonEncode({'ticket': 'ticket-1', 'ts_sign': 'ts.1.abc'})),
@@ -2052,16 +2191,10 @@ void main() {
     final like = captured.singleWhere(
       (request) => request.url.path == '/aweme/v1/web/commit/item/digg/',
     );
-    expect(like.headers['bd-ticket-guard-web-version'], '1');
-    final clientData = like.headers['bd-ticket-guard-client-data'];
-    expect(clientData, isNotNull);
-    final payload = jsonDecode(
-      utf8.decode(base64Decode(clientData!)),
-    ) as Map<String, dynamic>;
-    expect(payload['ts_sign'], 'ts.1.abc');
-    expect(payload['req_content'], 'ticket,path,timestamp');
-    expect(payload['req_sign'], isNotEmpty);
-    expect(payload['timestamp'], isA<int>());
+    expect(like.headers['bd-ticket-guard-web-version'], isNull);
+    expect(like.headers['bd-ticket-guard-client-data'], isNull);
+    expect(like.headers['bd-ticket-guard-web-sign-type'], isNull);
+    expect(like.headers['x-tt-session-dtrait'], isNull);
     expect(like.headers['cookie'], contains('bd_ticket_guard_client_data='));
   });
 }

@@ -77,7 +77,7 @@ class TrendingTile extends StatelessWidget {
                         child: Icon(
                           Icons.tag_rounded,
                           size: 20,
-                          color: colors.outline,
+                          color: colors.onSurfaceVariant,
                         ),
                       )
                     : Image.network(
@@ -88,7 +88,7 @@ class TrendingTile extends StatelessWidget {
                           child: Icon(
                             Icons.tag_rounded,
                             size: 20,
-                            color: colors.outline,
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
                       ),

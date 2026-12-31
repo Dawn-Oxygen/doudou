@@ -138,6 +138,7 @@ class VideoPost {
     required this.duration,
     this.kind = 'video',
     this.playUrls = const [],
+    this.videoSources = const [],
     this.images = const [],
     this.createdAt,
     this.musicTitle = '',
@@ -164,6 +165,9 @@ class VideoPost {
   final Duration duration;
   final String kind;
   final List<String> playUrls;
+
+  /// 按码率档位整理的清晰度列表（来自接口 `video.bit_rate`），用于下载时选择清晰度。
+  final List<VideoSource> videoSources;
   final List<String> images;
   final DateTime? createdAt;
   final String musicTitle;
@@ -217,6 +221,7 @@ class VideoPost {
       if (seenTopics.add(tag.id)) hashtags.add(tag);
     }
     final playUrls = _playUrls(video);
+    final videoSources = _videoSources(video);
     return VideoPost(
       id: id,
       description: _text(json['desc'] ?? json['description']),
@@ -224,6 +229,7 @@ class VideoPost {
       coverUrl: cover,
       videoUrl: playUrls.isNotEmpty ? playUrls.first : _videoUrl(video),
       playUrls: playUrls,
+      videoSources: videoSources,
       kind: isImage ? 'images' : 'video',
       images: images,
       createdAt: createdSeconds > 0
@@ -277,6 +283,9 @@ class VideoPost {
     'coverUrl': coverUrl,
     'videoUrl': videoUrl,
     'playUrls': playUrls,
+    'videoSources': videoSources
+        .map((source) => source.toJson())
+        .toList(growable: false),
     'webUrl': webUrl,
     'likeCount': likeCount,
     'commentCount': commentCount,
@@ -307,6 +316,14 @@ class VideoPost {
           .map(_text)
           .where((url) => url.isNotEmpty)
           .toList(growable: false),
+      videoSources:
+          (json['videoSources'] is List
+                  ? json['videoSources'] as List
+                  : const [])
+              .whereType<Map<String, dynamic>>()
+              .map(VideoSource.fromJson)
+              .where((source) => source.url.isNotEmpty)
+              .toList(growable: false),
       webUrl: _text(json['webUrl']),
       likeCount: _int(json['likeCount']),
       commentCount: _int(json['commentCount']),
@@ -385,6 +402,7 @@ class PostComment {
     this.imageUrl = '',
     this.stickerUrl = '',
     this.stickerStaticUrl = '',
+    this.liked = false,
   });
 
   final String id;
@@ -399,6 +417,9 @@ class PostComment {
   final String imageUrl;
   final String stickerUrl;
   final String stickerStaticUrl;
+
+  /// 当前登录用户是否已给这条评论/回复点赞（接口字段 `user_digged`）。
+  final bool liked;
 
   factory PostComment.fromDouyin(Map<String, dynamic> json) {
     final createdSeconds = _int(json['create_time']);
@@ -454,6 +475,7 @@ class PostComment {
         commentImage['static_url'],
         json['static_url'],
       ]),
+      liked: _int(json['user_digged']) != 0,
     );
   }
 }
@@ -616,6 +638,58 @@ List<String> _playUrls(Map<String, dynamic> video) {
     return aPlay ? -1 : 1;
   });
   return List.unmodifiable(urls);
+}
+
+/// 视频的一档清晰度：档位名 + 可直接下载的播放地址。
+class VideoSource {
+  const VideoSource({required this.label, required this.url, this.bitRate = 0});
+
+  final String label;
+  final String url;
+  final int bitRate;
+
+  Map<String, dynamic> toJson() => {
+    'label': label,
+    'url': url,
+    'bitRate': bitRate,
+  };
+
+  factory VideoSource.fromJson(Map<String, dynamic> json) => VideoSource(
+    label: _text(json['label']),
+    url: _text(json['url']),
+    bitRate: _int(json['bitRate']),
+  );
+}
+
+/// 解析 `bit_rate` 里的多档清晰度；同名档位只保留码率最高的一条。
+List<VideoSource> _videoSources(Map<String, dynamic> video) {
+  final bitRate = video['bit_rate'];
+  if (bitRate is! List) return const [];
+  final byLabel = <String, VideoSource>{};
+  for (final raw in bitRate) {
+    final item = _map(raw);
+    final url = _preferredPlayUrl(item['play_addr']);
+    if (url.isEmpty) continue;
+    final rate = _int(item['bit_rate']);
+    final gear = _text(item['gear_name']).toLowerCase();
+    final label = _qualityLabel(gear, rate);
+    final existing = byLabel[label];
+    if (existing == null || rate > existing.bitRate) {
+      byLabel[label] = VideoSource(label: label, url: url, bitRate: rate);
+    }
+  }
+  final list = byLabel.values.toList()
+    ..sort((a, b) => b.bitRate.compareTo(a.bitRate));
+  return List.unmodifiable(list);
+}
+
+String _qualityLabel(String gear, int rate) {
+  if (gear.contains('4k') || gear.contains('2160')) return '超清 4K';
+  if (gear.contains('1080')) return '超清 1080P';
+  if (gear.contains('720')) return '高清 720P';
+  if (gear.contains('540')) return '标清 540P';
+  if (gear.contains('480')) return '流畅 480P';
+  return rate > 0 ? '${(rate / 1000).round()} kbps' : '默认清晰度';
 }
 
 String _firstPlayableUrl(List<dynamic> values) {

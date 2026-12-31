@@ -13,6 +13,7 @@ import '../widgets/common.dart';
 import '../widgets/login_sheet.dart';
 import '../widgets/ui_kit.dart';
 import 'author_screen.dart';
+import 'hot_board_screen.dart';
 import 'live_room_screen.dart';
 import 'remote_posts_screen.dart';
 import 'settings_screen.dart';
@@ -35,6 +36,28 @@ Future<void> _openWebSearch(String keyword) async {
   await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
 
+Future<void> _openDouyinVerification(
+  BuildContext context,
+  String keyword,
+) async {
+  final searchUrl =
+      'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}';
+  final controller = AppScope.of(context);
+  if (controller.api.pageBridgeAvailable) {
+    // 在签名写请求使用的同一个抖音窗口里过滑块，Cookie 与安全密钥一致才真正解除风控。
+    final opened = await controller.openDouyinWindow(url: searchUrl);
+    if (opened) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已置前抖音窗口，请在窗口内完成滑块验证后直接重试搜索')),
+        );
+      }
+      return;
+    }
+  }
+  await _openWebSearch(keyword);
+}
+
 /// 搜索被抖音风控拦截时的兜底动作：去网页完成人机验证，或重新登录。
 List<Widget> _searchRecoveryActions(
   BuildContext context,
@@ -42,9 +65,11 @@ List<Widget> _searchRecoveryActions(
   VoidCallback? onBrowseTrending,
 }) => [
   FilledButton.tonalIcon(
-    onPressed: () => unawaited(_openWebSearch(keyword)),
+    onPressed: () => unawaited(_openDouyinVerification(context, keyword)),
     icon: const Icon(Icons.public_rounded),
-    label: const Text('去抖音网页验证'),
+    label: Text(
+      AppScope.of(context).api.pageBridgeAvailable ? '去抖音窗口验证' : '去抖音网页验证',
+    ),
   ),
   TextButton.icon(
     onPressed: () => showLoginSheet(context),
@@ -99,6 +124,20 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _loadingSuggest = false;
 
   bool get _filtersActive => _sortType != 0 || _publishTime != 0;
+
+  bool _trendingRequested = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_trendingRequested) return;
+    _trendingRequested = true;
+    // 搜索空态的热榜词条来自热榜接口，进入搜索页时异步预热一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(AppScope.of(context).loadTrending().catchError((Object _) {}));
+    });
+  }
 
   @override
   void initState() {
@@ -279,6 +318,8 @@ class _SearchScreenState extends State<SearchScreen> {
               loadingSuggest: _loadingSuggest,
               onSearch: _runSearch,
               onClearHistory: () => unawaited(controller.clearSearchHistory()),
+              onRemoveHistory: (query) =>
+                  unawaited(controller.removeSearchHistory(query)),
             )
           : needsLogin
           ? _LoginGate(query: _query)
@@ -371,6 +412,7 @@ class _SearchSuggestions extends StatelessWidget {
     required this.hasCookie,
     required this.onSearch,
     required this.onClearHistory,
+    required this.onRemoveHistory,
     this.suggests = const [],
     this.suggestFor = '',
     this.loadingSuggest = false,
@@ -381,6 +423,7 @@ class _SearchSuggestions extends StatelessWidget {
   final bool hasCookie;
   final ValueChanged<String> onSearch;
   final VoidCallback onClearHistory;
+  final ValueChanged<String> onRemoveHistory;
   final List<SearchSuggestion> suggests;
   final String suggestFor;
   final bool loadingSuggest;
@@ -485,10 +528,13 @@ class _SearchSuggestions extends StatelessWidget {
             runSpacing: 8,
             children: [
               for (final query in history)
-                ActionChip(
+                InputChip(
+                  key: ValueKey('search_history_$query'),
                   avatar: const Icon(Icons.history_rounded, size: 17),
                   label: Text(query),
                   onPressed: () => onSearch(query),
+                  onDeleted: () => onRemoveHistory(query),
+                  deleteButtonTooltipMessage: '删除这条搜索记录',
                 ),
             ],
           ),
@@ -498,7 +544,11 @@ class _SearchSuggestions extends StatelessWidget {
           SectionHeader(
             title: '抖音热榜',
             icon: Icons.local_fire_department_rounded,
-            action: const Icon(Icons.chevron_right_rounded),
+            action: TextButton(
+              key: const ValueKey('search_hot_board'),
+              onPressed: () => showHotBoardScreen(context),
+              child: const Text('完整热榜'),
+            ),
           ),
           const SizedBox(height: 10),
           SurfaceCard(

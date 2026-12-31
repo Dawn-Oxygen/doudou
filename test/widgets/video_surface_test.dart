@@ -236,11 +236,13 @@ void main() {
       try {
         await platform.close();
         expect(platform.disposed, unorderedEquals(platform.sources.keys));
-        // 弹幕与会话是播放器的正常后台请求；除此以外不应触碰任何业务接口。
+        // 弹幕与会话是播放器的正常后台请求；打开搜索页会预热热榜词条。
+        // 除此以外不应触碰任何业务接口。
         final unexpected = apiRequests.where((url) {
           if (url.host == 'ttwid.bytedance.com') return false;
           if (url.host == 'mcs.zijieapi.com') return false;
           if (url.path.contains('/danmaku/')) return false;
+          if (url.path.contains('/hot/search/list/')) return false;
           return true;
         });
         expect(unexpected, isEmpty);
@@ -1122,6 +1124,60 @@ void main() {
       navigator.pop();
       await tester.pumpAndSettle();
       expect(player.value.isPlaying, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('多清晰度视频保存前先弹出清晰度选择', (tester) async {
+      const post = VideoPost(
+        id: 'quality-post',
+        description: '多清晰度视频',
+        author: VideoAuthor(id: 'test-author', nickname: '作者', avatarUrl: ''),
+        coverUrl: '',
+        videoUrl: 'https://video.example.test/first.mp4',
+        playUrls: ['https://video.example.test/first.mp4'],
+        webUrl: '',
+        likeCount: 0,
+        commentCount: 0,
+        shareCount: 0,
+        collectCount: 0,
+        duration: Duration(seconds: 5),
+        videoSources: [
+          VideoSource(
+            label: '超清 1080P',
+            url: 'https://video.example.test/1080.mp4',
+            bitRate: 2400000,
+          ),
+          VideoSource(
+            label: '高清 720P',
+            url: 'https://video.example.test/720.mp4',
+            bitRate: 1200000,
+          ),
+        ],
+      );
+      await app.updatePreferences(const AppPreferences(autoPlay: false));
+      await tester.pumpWidget(
+        AppScope(
+          controller: app,
+          child: MaterialApp(
+            navigatorObservers: [appRouteObserver],
+            home: const Scaffold(body: PostFeedPage(post: post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存视频到本地'));
+      await tester.pumpAndSettle();
+      expect(find.text('选择下载清晰度'), findsOneWidget);
+      expect(find.text('超清 1080P'), findsOneWidget);
+      expect(find.text('高清 720P'), findsOneWidget);
+      expect(find.text('2400 kbps'), findsOneWidget);
+
+      Navigator.of(tester.element(find.text('选择下载清晰度'))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('选择下载清晰度'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

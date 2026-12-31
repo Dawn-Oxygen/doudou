@@ -226,8 +226,6 @@ class _GroupChip extends StatelessWidget {
       label: Text(label),
       selected: selected,
       showCheckmark: false,
-      visualDensity: VisualDensity.compact,
-      labelStyle: Theme.of(context).textTheme.labelMedium,
       onSelected: (_) => onSelected(),
     );
   }

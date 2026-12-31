@@ -9,6 +9,7 @@ import '../widgets/common.dart';
 import '../widgets/login_sheet.dart';
 import '../widgets/post_grid.dart';
 import '../widgets/ui_kit.dart';
+import 'im_chat_screen.dart';
 import 'user_list_screen.dart';
 import 'video_feed_screen.dart';
 
@@ -222,6 +223,25 @@ class _AuthorScreenState extends State<AuthorScreen> {
     }
   }
 
+  /// 打开与该作者已有的私信会话；抖音 Web 不能凭空新建会话，需先在抖音里发起过私信。
+  Future<void> _openChat(BuildContext context) async {
+    final controller = AppScope.of(context);
+    if (!controller.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final conversation = await controller.findConversationWith(_author.id);
+    if (!context.mounted) return;
+    if (conversation == null) {
+      showAppSnackBar(
+        context,
+        '没有找到与 ${_author.nickname} 的私信会话，请先在抖音 App 里发起私信',
+      );
+      return;
+    }
+    await showImChatScreen(context, conversation);
+  }
+
   Widget _buildHeader(BuildContext context, AppController controller) {
     final colors = Theme.of(context).colorScheme;
     final following = controller.isFollowingAuthor(
@@ -340,16 +360,27 @@ class _AuthorScreenState extends State<AuthorScreen> {
                           label: const Text('关注'),
                         ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 OutlinedButton.icon(
+                  key: const ValueKey('author_message'),
+                  onPressed: () => _openChat(context),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  icon: const Icon(Icons.mail_outline_rounded, size: 18),
+                  label: const Text('私信'),
+                ),
+                const SizedBox(width: 8),
+                IconButton.outlined(
+                  key: const ValueKey('author_web'),
                   onPressed: _author.webUrl.isEmpty
                       ? null
                       : () => launchUrl(
                           Uri.parse(_author.webUrl),
                           mode: LaunchMode.externalApplication,
                         ),
+                  tooltip: '抖音主页',
                   icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                  label: const Text('抖音主页'),
                 ),
               ],
             ),

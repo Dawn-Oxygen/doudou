@@ -570,112 +570,183 @@ class _PostActions extends StatelessWidget {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                key: const ValueKey('post_more_listen'),
+                leading: Icon(
+                  controller.preferences.listenMode
+                      ? Icons.headphones_rounded
+                      : Icons.headphones_outlined,
+                ),
+                title: Text(
+                  controller.preferences.listenMode ? '退出听视频' : '听视频',
+                ),
+                subtitle: const Text('关闭画面仅播放声音，切换页面也能继续听'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  unawaited(
+                    controller.updatePreferences(
+                      controller.preferences.copyWith(
+                        listenMode: !controller.preferences.listenMode,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              if (post.author.isUsable)
+                ListTile(
+                  leading: const Icon(Icons.person_outline_rounded),
+                  title: const Text('查看作者主页'),
+                  subtitle: Text(post.author.nickname),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    showAuthorScreen(context, post.author);
+                  },
+                ),
+              if (post.musicId.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.library_music_outlined),
+                  title: const Text('查看同款音乐'),
+                  subtitle: Text(post.musicTitle),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    showMusicScreen(
+                      context,
+                      musicId: post.musicId,
+                      fallbackTitle: post.musicTitle,
+                    );
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.auto_awesome_motion_outlined),
+                title: const Text('查看更多相关推荐'),
+                subtitle: const Text('通过抖音接口获取相似作品'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _openRelated(context);
+                },
+              ),
+              ListTile(
+                key: const ValueKey('post_more_download'),
+                leading: const Icon(Icons.download_for_offline_outlined),
+                title: Text(post.isImagePost ? '保存图片到本地' : '保存视频到本地'),
+                subtitle: Text(
+                  kIsWeb
+                      ? (post.isImagePost ? '请在图片预览中长按或右键保存' : '在浏览器中打开并自行保存')
+                      : (post.isImagePost
+                            ? '保存全部图片到本机的「抖抖」目录'
+                            : '下载到本机的「抖抖」目录，可选清晰度'),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _downloadMedia(context);
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.visibility_off_outlined),
+                title: const Text('不感兴趣'),
+                subtitle: const Text('从推荐流移除这条作品'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _hide(context, author: false);
+                },
+              ),
+              if (post.author.isUsable)
+                ListTile(
+                  leading: const Icon(Icons.block_outlined),
+                  title: const Text('屏蔽该作者'),
+                  subtitle: Text('不再显示 @${post.author.nickname} 的作品'),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _hide(context, author: true);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.link_rounded),
+                title: const Text('在浏览器中打开'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _openWeb(context, post.webUrl);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _downloadMedia(BuildContext context) async {
+    if (post.isImagePost) {
+      await _downloadImages(context);
+      return;
+    }
+    final sources = post.videoSources;
+    if (sources.length > 1 && !kIsWeb) {
+      final picked = await _pickQuality(context, sources);
+      if (picked == null || !context.mounted) return;
+      await _downloadVideo(
+        context,
+        sourceUrl: picked.url,
+        qualityLabel: picked.label,
+      );
+      return;
+    }
+    await _downloadVideo(context);
+  }
+
+  Future<VideoSource?> _pickQuality(
+    BuildContext context,
+    List<VideoSource> sources,
+  ) {
+    return showModalBottomSheet<VideoSource>(
+      context: context,
+      showDragHandle: true,
       builder: (sheetContext) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              key: const ValueKey('post_more_listen'),
-              leading: Icon(
-                controller.preferences.listenMode
-                    ? Icons.headphones_rounded
-                    : Icons.headphones_outlined,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '选择下载清晰度',
+                  style: Theme.of(sheetContext).textTheme.titleMedium,
+                ),
               ),
-              title: Text(controller.preferences.listenMode ? '退出听视频' : '听视频'),
-              subtitle: const Text('关闭画面仅播放声音，切换页面也能继续听'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                unawaited(
-                  controller.updatePreferences(
-                    controller.preferences.copyWith(
-                      listenMode: !controller.preferences.listenMode,
-                    ),
-                  ),
-                );
-              },
             ),
-            if (post.author.isUsable)
+            for (final source in sources)
               ListTile(
-                leading: const Icon(Icons.person_outline_rounded),
-                title: const Text('查看作者主页'),
-                subtitle: Text(post.author.nickname),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  showAuthorScreen(context, post.author);
-                },
+                key: ValueKey('download_quality_${source.label}'),
+                leading: const Icon(Icons.hd_outlined),
+                title: Text(source.label),
+                subtitle: source.bitRate > 0
+                    ? Text('${(source.bitRate / 1000).round()} kbps')
+                    : null,
+                onTap: () => Navigator.pop(sheetContext, source),
               ),
-            if (post.musicId.isNotEmpty)
-              ListTile(
-                leading: const Icon(Icons.library_music_outlined),
-                title: const Text('查看同款音乐'),
-                subtitle: Text(post.musicTitle),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  showMusicScreen(
-                    context,
-                    musicId: post.musicId,
-                    fallbackTitle: post.musicTitle,
-                  );
-                },
-              ),
-            ListTile(
-              leading: const Icon(Icons.auto_awesome_motion_outlined),
-              title: const Text('查看更多相关推荐'),
-              subtitle: const Text('通过抖音接口获取相似作品'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _openRelated(context);
-              },
-            ),
-            if (!post.isImagePost)
-              ListTile(
-                leading: const Icon(Icons.download_for_offline_outlined),
-                title: const Text('保存视频到本地'),
-                subtitle: Text(kIsWeb ? '在浏览器中打开并自行保存' : '下载到本机的「抖抖」目录'),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _downloadVideo(context);
-                },
-              ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.visibility_off_outlined),
-              title: const Text('不感兴趣'),
-              subtitle: const Text('从推荐流移除这条作品'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _hide(context, author: false);
-              },
-            ),
-            if (post.author.isUsable)
-              ListTile(
-                leading: const Icon(Icons.block_outlined),
-                title: const Text('屏蔽该作者'),
-                subtitle: Text('不再显示 @${post.author.nickname} 的作品'),
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _hide(context, author: true);
-                },
-              ),
-            ListTile(
-              leading: const Icon(Icons.link_rounded),
-              title: const Text('在浏览器中打开'),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _openWeb(context, post.webUrl);
-              },
-            ),
           ],
         ),
       ),
     );
   }
 
-  Future<void> _downloadVideo(BuildContext context) async {
+  Future<void> _downloadVideo(
+    BuildContext context, {
+    String? sourceUrl,
+    String? qualityLabel,
+  }) async {
     final app = AppScope.of(context);
-    final source = post.playUrls.isNotEmpty
-        ? post.playUrls.first
-        : post.videoUrl;
+    final source =
+        sourceUrl ??
+        (post.playUrls.isNotEmpty ? post.playUrls.first : post.videoUrl);
     if (source.isEmpty) {
       showAppSnackBar(context, '没有可保存的视频地址');
       return;
@@ -691,7 +762,9 @@ class _PostActions extends StatelessWidget {
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('正在保存视频'),
+          title: Text(
+            qualityLabel == null ? '正在保存视频' : '正在保存视频 · $qualityLabel',
+          ),
           content: ValueListenableBuilder<double>(
             valueListenable: progress,
             builder: (context, value, _) => Column(
@@ -734,6 +807,83 @@ class _PostActions extends StatelessWidget {
       if (navigator.canPop()) navigator.pop();
       if (!context.mounted) return;
       showAppSnackBar(context, '保存失败：$error');
+    }
+  }
+
+  /// 图文作品逐张保存；Web 端没有可写目录，提示在图片预览里保存。
+  Future<void> _downloadImages(BuildContext context) async {
+    final images = post.images;
+    if (images.isEmpty) {
+      showAppSnackBar(context, '没有可保存的图片');
+      return;
+    }
+    if (kIsWeb) {
+      showAppSnackBar(context, 'Web 端请在图片预览中长按或右键保存图片');
+      return;
+    }
+    final app = AppScope.of(context);
+    final saved = ValueNotifier<int>(0);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('正在保存图片'),
+          content: ValueListenableBuilder<int>(
+            valueListenable: saved,
+            builder: (context, value, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(
+                  value: images.isEmpty ? null : value / images.length,
+                ),
+                const SizedBox(height: 12),
+                Text('已保存 $value / ${images.length} 张'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    var count = 0;
+    try {
+      for (var i = 0; i < images.length; i++) {
+        final url = app.api.playbackUrl(images[i], viaProxy: false);
+        final path = Uri.tryParse(images[i])?.path ?? '';
+        final ext = path.contains('.')
+            ? path.substring(path.lastIndexOf('.'))
+            : '';
+        final suffix =
+            RegExp(
+              r'^\.(jpe?g|png|webp|heic)$',
+              caseSensitive: false,
+            ).hasMatch(ext)
+            ? ext
+            : '.jpg';
+        await downloadMedia(
+          url: url,
+          fileName: 'doudou_${post.id}_${i + 1}$suffix',
+          headers: const {
+            'User-Agent': 'Mozilla/5.0',
+            'Referer': 'https://www.douyin.com/',
+          },
+        );
+        count++;
+        saved.value = count;
+      }
+      if (navigator.canPop()) navigator.pop();
+      if (!context.mounted) return;
+      showAppSnackBar(context, '已保存 $count 张图片到「抖抖」目录');
+    } catch (error) {
+      if (navigator.canPop()) navigator.pop();
+      if (!context.mounted) return;
+      showAppSnackBar(
+        context,
+        '保存失败：$error${count > 0 ? '（已保存 $count 张）' : ''}',
+      );
     }
   }
 

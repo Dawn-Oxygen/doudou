@@ -24,6 +24,16 @@ enum _CommentSort {
   final String label;
 }
 
+/// 当前回复目标：`root` 是顶层评论，`target` 是实际被回复的评论（楼中楼时不同于 root）。
+class _ReplyTarget {
+  const _ReplyTarget({required this.root, required this.target});
+
+  final PostComment root;
+  final PostComment target;
+
+  bool get isReply => target.id != root.id;
+}
+
 Future<void> showCommentsSheet(BuildContext context, VideoPost post) {
   return showModalBottomSheet<void>(
     context: context,
@@ -51,7 +61,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
   final _publishController = TextEditingController();
   final _publishFocus = FocusNode();
   bool _sending = false;
-  final _likedComments = <String>{};
+  final _likedOverrides = <String, bool>{};
+  final _likingComments = <String>{};
   final _expanded = <String>{};
   final _loadingReplies = <String>{};
   final _replies = <String, List<PostComment>>{};
@@ -64,6 +75,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
   bool _loadingMore = false;
   bool _emojiOpen = false;
   bool _hasMore = false;
+  _ReplyTarget? _replyTarget;
 
   /// 按当前排序方式整理已加载的评论；同权重时保持接口返回顺序。
   List<PostComment> get _visibleComments {
@@ -211,24 +223,56 @@ class _CommentsSheetState extends State<CommentsSheet> {
     final text = _publishController.text.trim();
     if (text.isEmpty || _sending) return;
     final app = AppScope.of(context);
+    final reply = _replyTarget;
     setState(() => _sending = true);
     try {
-      final comment = await app.publishComment(widget.post, text);
+      final comment = await app.publishComment(
+        widget.post,
+        text,
+        // 回复顶层评论：replyId 为目标评论；回复楼中楼：replyId 仍为主楼，
+        // replyToReplyId 指向被回复的那条回复。
+        replyId: reply == null
+            ? null
+            : (reply.isReply ? reply.root.id : reply.target.id),
+        replyToReplyId: reply != null && reply.isReply ? reply.target.id : null,
+      );
       if (!mounted) return;
       _publishController.clear();
       _publishFocus.unfocus();
+      PostComment? pendingReply;
+      final rootId = reply?.root.id ?? '';
       setState(() {
         _emojiOpen = false;
-        if (comment != null) {
-          _comments = [comment, ..._comments];
-        }
+        _replyTarget = null;
         _sending = false;
+        if (reply == null) {
+          if (comment != null) _comments = [comment, ..._comments];
+          return;
+        }
+        _expanded.add(rootId);
+        final existing = _replies[rootId];
+        if (existing == null) {
+          if (comment != null) pendingReply = comment;
+          return;
+        }
+        if (comment != null &&
+            !existing.any(
+              (item) => item.id.isNotEmpty && item.id == comment.id,
+            )) {
+          _replies[rootId] = [...existing, comment];
+        }
       });
-      if (comment == null) {
+      if (reply != null) {
+        if (pendingReply != null) {
+          unawaited(_reloadReplies(reply.root, extra: pendingReply));
+        } else if (comment == null || _replies[rootId] == null) {
+          unawaited(_reloadReplies(reply.root));
+        }
+      } else if (comment == null) {
         unawaited(_load());
       }
-      showAppSnackBar(context, '评论已发布');
-      if (_scrollController.hasClients) {
+      showAppSnackBar(context, reply == null ? '评论已发布' : '回复已发布');
+      if (reply == null && _scrollController.hasClients) {
         _scrollController.animateTo(
           0,
           duration: const Duration(milliseconds: 260),
@@ -243,6 +287,58 @@ class _CommentsSheetState extends State<CommentsSheet> {
       if (!mounted) return;
       setState(() => _sending = false);
       showAppSnackBar(context, '评论发布失败，请稍后重试');
+    }
+  }
+
+  String _displayName(PostComment comment) {
+    final name = comment.author.nickname.trim();
+    return name.isEmpty ? '用户' : name;
+  }
+
+  void _startReply(PostComment root, PostComment target) {
+    if (!AppScope.of(context).hasCookie) {
+      unawaited(showLoginSheet(context));
+      return;
+    }
+    setState(() {
+      _replyTarget = _ReplyTarget(root: root, target: target);
+      _emojiOpen = false;
+    });
+    _publishFocus.requestFocus();
+  }
+
+  void _cancelReply() {
+    if (_replyTarget == null) return;
+    setState(() => _replyTarget = null);
+  }
+
+  /// 回复已发出但当前楼的回复列表尚未加载时，从服务端拉取并带上新回复。
+  Future<void> _reloadReplies(PostComment root, {PostComment? extra}) async {
+    if (!mounted) return;
+    setState(() => _loadingReplies.add(root.id));
+    try {
+      final page = await AppScope.of(context).api
+          .fetchCommentReplies(root, post: widget.post);
+      if (!mounted) return;
+      final items = [...page.items];
+      if (extra != null &&
+          !items.any((item) => item.id.isNotEmpty && item.id == extra.id)) {
+        items.add(extra);
+      }
+      setState(() {
+        _replies[root.id] = items;
+        _expanded.add(root.id);
+        _loadingReplies.remove(root.id);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        if (extra != null) {
+          _replies[root.id] = [...(_replies[root.id] ?? const []), extra];
+        }
+        _expanded.add(root.id);
+        _loadingReplies.remove(root.id);
+      });
     }
   }
 
@@ -268,11 +364,14 @@ class _CommentsSheetState extends State<CommentsSheet> {
                 ),
               ),
               const SizedBox(width: 10),
-              Text(
-                '评论 ${formatCount(widget.post.commentCount)}',
-                style: Theme.of(context).textTheme.titleMedium,
+              Expanded(
+                child: Text(
+                  '评论 ${formatCount(widget.post.commentCount)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
-              const Spacer(),
               SegmentedButton<_CommentSort>(
                 segments: [
                   for (final option in _CommentSort.values)
@@ -315,13 +414,17 @@ class _CommentsSheetState extends State<CommentsSheet> {
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           child: Row(
             children: [
-              Icon(Icons.lock_outline_rounded, size: 17, color: colors.outline),
+              Icon(
+                Icons.lock_outline_rounded,
+                size: 17,
+                color: colors.onSurfaceVariant,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   '登录后可以在抖抖内发表评论',
                   style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: colors.outline),
+                      ?.copyWith(color: colors.onSurfaceVariant),
                 ),
               ),
               TextButton(
@@ -345,6 +448,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (_replyTarget != null) _buildReplyBanner(colors),
             if (_emojiOpen)
               DouyinEmojiPanel(
                 emojis: _emojis,
@@ -372,10 +476,12 @@ class _CommentsSheetState extends State<CommentsSheet> {
                     maxLines: 4,
                     textInputAction: TextInputAction.send,
                     onSubmitted: (_) => _publish(),
-                    decoration: const InputDecoration(
-                      hintText: '说点什么…',
+                    decoration: InputDecoration(
+                      hintText: _replyTarget == null
+                          ? '说点什么…'
+                          : '回复 @${_displayName(_replyTarget!.target)}',
                       isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
+                      contentPadding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 12,
                       ),
@@ -387,10 +493,13 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   onPressed: _sending ? null : _publish,
                   tooltip: '发送评论',
                   icon: _sending
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.onPrimary,
+                          ),
                         )
                       : const Icon(Icons.send_rounded),
                 ),
@@ -398,6 +507,49 @@ class _CommentsSheetState extends State<CommentsSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildReplyBanner(ColorScheme colors) {
+    final target = _replyTarget!;
+    final style = Theme.of(context).textTheme.labelLarge!;
+    return Container(
+      key: const ValueKey('comment_reply_banner'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.fromLTRB(12, 2, 2, 2),
+      decoration: BoxDecoration(
+        color: colors.secondaryContainer,
+        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.reply_rounded,
+            size: 18,
+            color: colors.onSecondaryContainer,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '回复 @${_displayName(target.target)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style.copyWith(color: colors.onSecondaryContainer),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('comment_reply_cancel'),
+            onPressed: _cancelReply,
+            tooltip: '取消回复',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 18,
+              color: colors.onSecondaryContainer,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -411,7 +563,11 @@ class _CommentsSheetState extends State<CommentsSheet> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.cloud_off_outlined, size: 40, color: colors.outline),
+              Icon(
+                Icons.cloud_off_outlined,
+                size: 40,
+                color: colors.onSurfaceVariant,
+              ),
               const SizedBox(height: 12),
               Text(_error!, textAlign: TextAlign.center),
               const SizedBox(height: 12),
@@ -436,7 +592,19 @@ class _CommentsSheetState extends State<CommentsSheet> {
         ),
       );
     }
-    if (_comments.isEmpty) return const Center(child: Text('还没有评论，来抢占沙发吧'));
+    if (_comments.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            '还没有评论，来抢占沙发吧',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
     final comments = _visibleComments;
     return ListView.separated(
       controller: _scrollController,
@@ -457,7 +625,6 @@ class _CommentsSheetState extends State<CommentsSheet> {
           );
         }
         final comment = comments[index];
-        final liked = _likedComments.contains(comment.id);
         final loadingReplies = _loadingReplies.contains(comment.id);
         final expanded = _expanded.contains(comment.id);
         final replies = _replies[comment.id] ?? const <PostComment>[];
@@ -505,13 +672,36 @@ class _CommentsSheetState extends State<CommentsSheet> {
                           fallbackUrl: comment.stickerStaticUrl,
                         ),
                       const SizedBox(height: 7),
-                      Text(
-                        [
-                          _commentDate(comment.createdAt),
-                          if (comment.ipLabel.isNotEmpty) comment.ipLabel,
-                        ].join(' · '),
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(color: colors.onSurfaceVariant),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            [
+                              _commentDate(comment.createdAt),
+                              if (comment.ipLabel.isNotEmpty) comment.ipLabel,
+                            ].join(' · '),
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: colors.onSurfaceVariant),
+                          ),
+                          TextButton(
+                            key: ValueKey('comment_reply_${comment.id}'),
+                            onPressed: () => _startReply(comment, comment),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(44, 36),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              visualDensity: VisualDensity.compact,
+                              textStyle: Theme.of(context)
+                                  .textTheme
+                                  .labelMedium,
+                            ),
+                            child: const Text('回复'),
+                          ),
+                        ],
                       ),
                       if (comment.replyCount > 0)
                         TextButton.icon(
@@ -546,32 +736,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                InkWell(
-                  onTap: () => setState(() {
-                    if (!_likedComments.add(comment.id)) {
-                      _likedComments.remove(comment.id);
-                    }
-                  }),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusPill),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Column(
-                      children: [
-                        Icon(
-                          liked ? Icons.favorite : Icons.favorite_border,
-                          size: 19,
-                          color: liked ? colors.primary : colors.outline,
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          formatCount(comment.likeCount + (liked ? 1 : 0)),
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: colors.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                _buildLikeButton(comment, reply: false),
               ],
             ),
             if (expanded)
@@ -587,10 +752,42 @@ class _CommentsSheetState extends State<CommentsSheet> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              reply.author.nickname,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: colors.onSurfaceVariant),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    reply.author.nickname,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                InkWell(
+                                  key: ValueKey('comment_reply_${reply.id}'),
+                                  borderRadius: BorderRadius.circular(
+                                    AppTheme.radiusSmall,
+                                  ),
+                                  onTap: () => _startReply(comment, reply),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 1,
+                                    ),
+                                    child: Text(
+                                      '回复',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium
+                                          ?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 3),
                             Text(
@@ -601,12 +798,90 @@ class _CommentsSheetState extends State<CommentsSheet> {
                           ],
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      _buildLikeButton(reply, reply: true, size: 16),
                     ],
                   ),
                 ),
           ],
         );
       },
+    );
+  }
+
+  bool _commentLiked(PostComment comment) =>
+      _likedOverrides[comment.id] ?? comment.liked;
+
+  int _commentLikeCount(PostComment comment) {
+    if (_commentLiked(comment) == comment.liked) return comment.likeCount;
+    final value = comment.likeCount + (_commentLiked(comment) ? 1 : -1);
+    return value < 0 ? 0 : value;
+  }
+
+  /// 评论 / 回复点赞写接口；成功后才翻转本地状态，失败保留原状并提示原因。
+  Future<void> _toggleCommentLike(
+    PostComment comment, {
+    required bool reply,
+  }) async {
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      unawaited(showLoginSheet(context));
+      return;
+    }
+    if (_likingComments.contains(comment.id)) return;
+    final next = !_commentLiked(comment);
+    setState(() => _likingComments.add(comment.id));
+    try {
+      await app.api.likeComment(widget.post.id, comment.id, next, reply: reply);
+      if (!mounted) return;
+      setState(() => _likedOverrides[comment.id] = next);
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '评论点赞失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(context, '评论点赞失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _likingComments.remove(comment.id));
+    }
+  }
+
+  Widget _buildLikeButton(
+    PostComment comment, {
+    required bool reply,
+    double size = 19,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final liked = _commentLiked(comment);
+    final busy = _likingComments.contains(comment.id);
+    return InkWell(
+      key: ValueKey('comment_like_${comment.id}'),
+      onTap: busy
+          ? null
+          : () => unawaited(_toggleCommentLike(comment, reply: reply)),
+      borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              liked ? Icons.favorite : Icons.favorite_border,
+              size: size,
+              color: liked ? colors.primary : colors.onSurfaceVariant,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              formatCount(_commentLikeCount(comment)),
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

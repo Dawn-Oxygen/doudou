@@ -155,10 +155,17 @@ void main() {
           BorderRadius.circular(AppTheme.radiusXLarge),
         );
         final inputBorder =
-            theme.inputDecorationTheme.focusedBorder! as OutlineInputBorder;
+            theme.inputDecorationTheme.focusedBorder! as UnderlineInputBorder;
         expect(
           inputBorder.borderRadius,
           const BorderRadius.vertical(top: Radius.circular(4)),
+        );
+        expect(inputBorder.borderSide.width, 2);
+        expect(
+          (theme.inputDecorationTheme.enabledBorder! as UnderlineInputBorder)
+              .borderSide
+              .width,
+          1,
         );
         expect(
           (theme.popupMenuTheme.shape! as RoundedRectangleBorder).borderRadius,

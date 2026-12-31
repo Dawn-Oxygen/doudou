@@ -619,10 +619,13 @@ class _ImChatScreenState extends State<ImChatScreen> {
                   onPressed: _sending ? null : _send,
                   tooltip: '发送',
                   icon: _sending
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.onPrimary,
+                          ),
                         )
                       : const Icon(Icons.send_rounded),
                 ),

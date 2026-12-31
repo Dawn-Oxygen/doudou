@@ -79,6 +79,63 @@ void main() {
       expect(post.isImagePost, isFalse);
     });
 
+    test('解析 bit_rate 多档清晰度：映射档位、去重并按码率降序', () {
+      final json = _videoJson();
+      json['video'] = {
+        'play_addr': {
+          'url_list': ['https://example.com/video.mp4'],
+        },
+        'bit_rate': [
+          {
+            'gear_name': 'normal_540_0',
+            'bit_rate': 600000,
+            'play_addr': {
+              'url_list': ['https://example.com/540.mp4'],
+            },
+          },
+          {
+            'gear_name': 'normal_1080_0',
+            'bit_rate': 2400000,
+            'play_addr': {
+              'url_list': ['https://example.com/1080.mp4'],
+            },
+          },
+          {
+            'gear_name': 'normal_1080_1',
+            'bit_rate': 1800000,
+            'play_addr': {
+              'url_list': ['https://example.com/1080-low.mp4'],
+            },
+          },
+          {
+            'gear_name': 'normal_720_0',
+            'bit_rate': 1200000,
+            'play_addr': {
+              'url_list': ['https://example.com/720.mp4'],
+            },
+          },
+        ],
+      };
+
+      final post = VideoPost.fromDouyin(json);
+      expect(post.videoSources.map((source) => source.label).toList(), [
+        '超清 1080P',
+        '高清 720P',
+        '标清 540P',
+      ]);
+      expect(post.videoSources.first.bitRate, 2400000);
+      expect(post.videoSources.first.url, 'https://example.com/1080.mp4');
+
+      // 缓存快照保留清晰度列表。
+      final snapshot = VideoPost.fromSnapshot(post.toJson());
+      expect(snapshot.videoSources.map((source) => source.label).toList(), [
+        '超清 1080P',
+        '高清 720P',
+        '标清 540P',
+      ]);
+      expect(snapshot.videoSources[1].url, 'https://example.com/720.mp4');
+    });
+
     test('优先使用可重新签发的播放接口地址', () {
       final json = _videoJson();
       json['video'] = {

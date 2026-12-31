@@ -48,7 +48,12 @@ class _HotBoardScreenState extends State<HotBoardScreen> {
       _error = null;
     });
     try {
-      await AppScope.of(context).loadTrending(force: force);
+      final controller = AppScope.of(context);
+      await controller.loadTrending(force: force);
+      final loadError = controller.trendingError;
+      if (mounted && loadError != null) {
+        setState(() => _error = loadError);
+      }
     } on DouyinApiException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {

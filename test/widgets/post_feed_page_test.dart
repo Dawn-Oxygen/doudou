@@ -256,4 +256,30 @@ void main() {
     expect(find.text('收藏到收藏夹'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('图文作品的更多菜单提供保存图片入口', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(
+          home: Scaffold(body: PostFeedPage(post: _post, active: false)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('保存图片到本地'), findsOneWidget);
+    expect(find.text('保存视频到本地'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

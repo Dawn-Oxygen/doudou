@@ -606,7 +606,7 @@ class _HistoryTab extends StatelessWidget {
                     Icon(
                       Icons.history_rounded,
                       size: 44,
-                      color: Theme.of(context).colorScheme.outline,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(height: 12),
                     Text(
@@ -730,7 +730,7 @@ class _PostCollection extends StatelessWidget {
                     Icon(
                       emptyIcon,
                       size: 44,
-                      color: Theme.of(context).colorScheme.outline,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(height: 12),
                     Text(
@@ -1007,7 +1007,7 @@ class _AccountTabEmpty extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 44, color: colors.outline),
+            Icon(icon, size: 44, color: colors.onSurfaceVariant),
             const SizedBox(height: 12),
             Text(
               text,

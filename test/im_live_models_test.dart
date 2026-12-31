@@ -409,4 +409,45 @@ void main() {
       expect(ImUserInfo.tryParse({'nickname': '缺少身份'}), isNull);
     });
   });
+
+  group('DouyinNotice', () {
+    test('解析触发用户 sec_uid 与昵称', () {
+      final notice = DouyinNotice.fromJson({
+        'nid_str': 'n1',
+        'type': 41,
+        'create_time': 1000,
+        'aweme_id': 'aweme-9',
+        'digg': {
+          'from_user': [
+            {
+              'uid': 123,
+              'sec_uid': 'sec-a',
+              'nickname': '小明',
+              'avatar_thumb': {
+                'url_list': ['https://example.com/a.jpg'],
+              },
+            },
+          ],
+          'merge_count': 1,
+        },
+      });
+      expect(notice.secUid, 'sec-a');
+      expect(notice.userId, '123');
+      expect(notice.actorName, '小明');
+      expect(notice.title, '小明 赞了你的评论');
+      expect(notice.avatar, 'https://example.com/a.jpg');
+      expect(notice.awemeId, 'aweme-9');
+
+      // 没有顶层 aweme_id 时从嵌套的 aweme 对象兜底解析。
+      final nested = DouyinNotice.fromJson({
+        'nid_str': 'n2',
+        'type': 31,
+        'comment': {
+          'comment': {'text': '评论内容'},
+          'aweme': {'aweme_id': 'aweme-nested', 'desc': '作品'},
+        },
+      });
+      expect(nested.awemeId, 'aweme-nested');
+    });
+  });
 }

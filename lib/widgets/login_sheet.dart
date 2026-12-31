@@ -40,6 +40,9 @@ class _LoginSheetState extends State<LoginSheet> {
   bool _polling = false;
   bool _completing = false;
   bool _cookieBusy = false;
+  bool _windowBusy = false;
+  String? _windowStatus;
+  String? _windowError;
   int _tab = 0;
 
   @override
@@ -267,16 +270,9 @@ class _LoginSheetState extends State<LoginSheet> {
               const SizedBox(height: 16),
               SegmentedButton<int>(
                 segments: const [
-                  ButtonSegment(
-                    value: 0,
-                    icon: Icon(Icons.qr_code_2_rounded),
-                    label: Text('扫码登录'),
-                  ),
-                  ButtonSegment(
-                    value: 1,
-                    icon: Icon(Icons.cookie_outlined),
-                    label: Text('Cookie'),
-                  ),
+                  ButtonSegment(value: 0, label: Text('扫码登录')),
+                  ButtonSegment(value: 1, label: Text('Cookie')),
+                  ButtonSegment(value: 2, label: Text('抖音窗口')),
                 ],
                 selected: {_tab},
                 showSelectedIcon: false,
@@ -295,7 +291,11 @@ class _LoginSheetState extends State<LoginSheet> {
         Expanded(
           child: IndexedStack(
             index: _tab,
-            children: [_buildQr(colors), _buildCookie(colors)],
+            children: [
+              _buildQr(colors),
+              _buildCookie(colors),
+              _buildWindow(colors),
+            ],
           ),
         ),
       ],
@@ -329,7 +329,9 @@ class _LoginSheetState extends State<LoginSheet> {
                                   ),
                           )
                         : ClipRRect(
-                            borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
+                            borderRadius: BorderRadius.circular(
+                              AppTheme.radiusLarge,
+                            ),
                             child: Image.memory(
                               qr.imageBytes,
                               fit: BoxFit.contain,
@@ -398,6 +400,143 @@ class _LoginSheetState extends State<LoginSheet> {
     );
   }
 
+  Future<void> _openDouyinWindow() async {
+    setState(() {
+      _windowBusy = true;
+      _windowError = null;
+      _windowStatus = '正在启动本机抖音窗口…';
+    });
+    try {
+      final controller = AppScope.of(context);
+      final opened = await controller.openDouyinWindow();
+      if (!mounted) return;
+      setState(() {
+        _windowBusy = false;
+        if (opened) {
+          _windowStatus = '请在已打开的抖音窗口中扫码登录，完成后点击「同步窗口登录态」。';
+        } else {
+          _windowError = '未能拉起本机抖音窗口：需使用项目自带 Web 服务在本机运行，且已安装 Edge 或 Chrome。';
+          _windowStatus = null;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _windowBusy = false;
+        _windowError = '启动抖音窗口失败，请稍后重试或改用扫码登录。';
+        _windowStatus = null;
+      });
+    }
+  }
+
+  Future<void> _syncWindowLogin() async {
+    setState(() {
+      _windowBusy = true;
+      _windowError = null;
+      _windowStatus = '正在读取窗口登录态并校验…';
+    });
+    try {
+      final controller = AppScope.of(context);
+      final label = await controller.syncLoginFromDouyinWindow();
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.pop(context);
+      messenger.showSnackBar(SnackBar(content: Text('登录成功 · $label')));
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _windowBusy = false;
+        _windowStatus = null;
+        _windowError = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _windowBusy = false;
+        _windowStatus = null;
+        _windowError = '同步窗口登录态失败，请确认已在窗口内完成登录后重试。';
+      });
+    }
+  }
+
+  Widget _buildWindow(ColorScheme colors) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SurfaceCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.verified_user_outlined, color: colors.primary),
+                    const SizedBox(width: 8),
+                    Text(
+                      '抖音官方窗口（最防风控）',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '在宿主机 Edge / Chrome 里打开官方抖音页面扫码登录。点赞、收藏、关注以及风控时的读取回退都在该窗口内由抖音官方安全组件完成签名，登录态最稳定。',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: colors.onSurfaceVariant, height: 1.5),
+                ),
+                if (_windowStatus != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _windowStatus!,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: colors.primary),
+                  ),
+                ],
+                if (_windowError != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _windowError!,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: colors.error),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _windowBusy ? null : _openDouyinWindow,
+                    icon: const Icon(Icons.open_in_new_rounded),
+                    label: Text(_windowBusy ? '正在处理…' : '1. 打开抖音窗口扫码'),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: _windowBusy ? null : _syncWindowLogin,
+                    icon: const Icon(Icons.sync_rounded),
+                    label: const Text('2. 同步窗口登录态'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          _HintRow(
+            icon: Icons.info_outline_rounded,
+            text: '抖音窗口由本机 Web 预览服务（tool/preview_server.js）启动；手机或其他电脑通过局域网访问时，窗口会开在运行该服务的那台电脑上。',
+          ),
+          const SizedBox(height: 10),
+          _HintRow(
+            icon: Icons.shield_outlined,
+            text: 'Cookie 只在你本机窗口与抖抖之间同步，不会上传到第三方服务器。',
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCookie(ColorScheme colors) {
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 28),
@@ -452,10 +591,13 @@ class _LoginSheetState extends State<LoginSheet> {
                   child: FilledButton.icon(
                     onPressed: _cookieBusy ? null : _loginWithCookie,
                     icon: _cookieBusy
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colors.onPrimary,
+                            ),
                           )
                         : const Icon(Icons.login_rounded),
                     label: Text(_cookieBusy ? '正在验证…' : '使用 Cookie 登录'),

@@ -4,7 +4,9 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/app_preferences.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common.dart';
+import '../widgets/import_video_sheet.dart';
 import '../widgets/login_sheet.dart';
 
 /// 宽屏下设置采用左右分栏（参考 PiliPlus 的 SettingLayout）。
@@ -27,7 +29,7 @@ enum SettingsCategory {
   records('记录与隐私', '观看历史、搜索历史、恢复默认设置', Icons.history_rounded),
   account('账号与登录', '扫码登录、Cookie 登录、退出登录', Icons.account_circle_outlined),
   network('接口设置', '接口地址、连接测试、代理与签名说明', Icons.cloud_outlined),
-  maintenance('清理与维护', '刷新推荐流、屏蔽记录、播放进度', Icons.cleaning_services_outlined),
+  maintenance('清理与维护', '刷新推荐流、导入作品、屏蔽记录、播放进度', Icons.cleaning_services_outlined),
   about('关于', '版本信息、使用说明、免责声明、抖音网页版', Icons.info_outline);
 
   const SettingsCategory(this.title, this.subtitle, this.icon);
@@ -100,7 +102,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     VerticalDivider(
                       width: 1,
                       thickness: 1,
-                      color: colors.outline.withValues(alpha: 0.1),
+                      color: colors.outlineVariant,
                     ),
                     Expanded(child: _SettingsDetail(category: _category)),
                   ],
@@ -145,9 +147,9 @@ class _SettingsCategoryList extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final titleStyle = theme.textTheme.titleMedium!;
-    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
-      color: colors.outline,
+    final titleStyle = theme.textTheme.bodyLarge!;
+    final subtitleStyle = theme.textTheme.bodyMedium!.copyWith(
+      color: colors.onSurfaceVariant,
     );
     return CustomScrollView(
       key: const ValueKey('settings_list'),
@@ -155,49 +157,48 @@ class _SettingsCategoryList extends StatelessWidget {
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Material(
-              color: colors.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(50),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                key: const ValueKey('settings_search'),
-                onTap: onSearch,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.search_rounded,
-                        size: 18,
-                        color: colors.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        '搜索',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+            child: SearchBar(
+              key: const ValueKey('settings_search'),
+              hintText: '搜索设置项',
+              leading: const Icon(Icons.search_rounded),
+              onTap: onSearch,
+              elevation: const WidgetStatePropertyAll(0),
             ),
           ),
         ),
         SliverList.list(
           children: [
             for (final category in SettingsCategory.values)
-              ListTile(
-                key: ValueKey('settings_category_${category.name}'),
-                tileColor: selected == category
-                    ? colors.onInverseSurface
-                    : null,
-                onTap: () => onTap(category),
-                leading: Icon(category.icon),
-                title: Text(category.title, style: titleStyle),
-                subtitle: Text(category.subtitle, style: subtitleStyle),
+              Builder(
+                builder: (context) {
+                  final selectedCategory = selected == category;
+                  final foreground = selectedCategory
+                      ? colors.onSecondaryContainer
+                      : colors.onSurface;
+                  return ListTile(
+                    key: ValueKey('settings_category_${category.name}'),
+                    selected: selectedCategory,
+                    selectedTileColor: colors.secondaryContainer,
+                    iconColor: selectedCategory
+                        ? colors.onSecondaryContainer
+                        : colors.onSurfaceVariant,
+                    textColor: foreground,
+                    leading: Icon(category.icon),
+                    title: Text(
+                      category.title,
+                      style: titleStyle.copyWith(color: foreground),
+                    ),
+                    subtitle: Text(
+                      category.subtitle,
+                      style: subtitleStyle.copyWith(
+                        color: selectedCategory
+                            ? colors.onSecondaryContainer
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                    onTap: () => onTap(category),
+                  );
+                },
               ),
           ],
         ),
@@ -369,6 +370,12 @@ const _settingsSearchEntries = <_SettingsSearchEntry>[
     keywords: '刷新 推荐 首页 重新加载',
   ),
   _SettingsSearchEntry(
+    id: 'import_video',
+    category: SettingsCategory.maintenance,
+    title: '导入抖音作品',
+    keywords: '导入 链接 分享 文案 解析 播放 外部',
+  ),
+  _SettingsSearchEntry(
     id: 'clear_hidden',
     category: SettingsCategory.maintenance,
     title: '清除屏蔽记录',
@@ -437,32 +444,28 @@ class _SettingsSearchPageState extends State<_SettingsSearchPage> {
     final results = _results;
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 0,
-        title: TextField(
+        toolbarHeight: 64,
+        titleSpacing: 12,
+        title: SearchBar(
           key: const ValueKey('settings_search_field'),
           controller: _controller,
-          autofocus: true,
+          elevation: const WidgetStatePropertyAll(0),
+          autoFocus: true,
           textInputAction: TextInputAction.search,
           onChanged: (value) => setState(() => _query = value),
-          decoration: InputDecoration(
-            hintText: '搜索设置项',
-            prefixIcon: const Icon(Icons.search_rounded),
-            suffixIcon: _query.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: '清空',
-                    onPressed: () {
-                      _controller.clear();
-                      setState(() => _query = '');
-                    },
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-            filled: false,
-            border: InputBorder.none,
-            enabledBorder: InputBorder.none,
-            focusedBorder: InputBorder.none,
-            contentPadding: EdgeInsets.zero,
-          ),
+          hintText: '搜索设置项',
+          leading: const Icon(Icons.search_rounded),
+          trailing: [
+            if (_query.isNotEmpty)
+              IconButton(
+                tooltip: '清空',
+                onPressed: () {
+                  _controller.clear();
+                  setState(() => _query = '');
+                },
+                icon: const Icon(Icons.close_rounded),
+              ),
+          ],
         ),
       ),
       body: results.isEmpty
@@ -484,11 +487,11 @@ class _SettingsSearchPageState extends State<_SettingsSearchPage> {
                 return ListTile(
                   key: ValueKey('settings_search_result_${entry.id}'),
                   leading: Icon(entry.category.icon),
-                  title: Text(entry.title, style: theme.textTheme.titleMedium),
+                  title: Text(entry.title, style: theme.textTheme.bodyLarge),
                   subtitle: Text(
                     entry.category.title,
-                    style: theme.textTheme.labelMedium!.copyWith(
-                      color: colors.outline,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                   onTap: () => Navigator.of(context).pop(entry),
@@ -617,6 +620,8 @@ class _SettingsDetailState extends State<_SettingsDetail> {
     if (!mounted) return;
     showAppSnackBar(context, controller.feedError ?? '推荐流已刷新');
   }
+
+  Future<void> _importVideo() => showImportVideoSheet(context);
 
   Future<void> _clearHidden() async {
     await AppScope.of(context).clearHidden();
@@ -924,8 +929,8 @@ class _SettingsDetailState extends State<_SettingsDetail> {
   List<Widget> _accountItems(AppController controller) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
-      color: colors.outline,
+    final subtitleStyle = theme.textTheme.bodyMedium!.copyWith(
+      color: colors.onSurfaceVariant,
     );
     return [
       ListTile(
@@ -937,7 +942,7 @@ class _SettingsDetailState extends State<_SettingsDetail> {
         ),
         title: Text(
           controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
-          style: theme.textTheme.titleMedium,
+          style: theme.textTheme.bodyLarge,
         ),
         subtitle: Text(
           '登录后可读取私信、通知、搜索结果，并同步点赞 / 收藏 / 关注。Cookie 仅保存在本机。',
@@ -1000,11 +1005,11 @@ class _SettingsDetailState extends State<_SettingsDetail> {
     return [
       ListTile(
         leading: const Icon(Icons.cloud_done_outlined),
-        title: Text('当前接口', style: theme.textTheme.titleMedium),
+        title: Text('当前接口', style: theme.textTheme.bodyLarge),
         subtitle: Text(
           controller.connectionLabel,
-          style: theme.textTheme.labelMedium!.copyWith(
-            color: theme.colorScheme.secondary,
+          style: theme.textTheme.bodyMedium!.copyWith(
+            color: theme.colorScheme.primary,
           ),
         ),
       ),
@@ -1063,6 +1068,13 @@ class _SettingsDetailState extends State<_SettingsDetail> {
         onTap: _refreshFeed,
       ),
       _SettingActionItem(
+        key: const ValueKey('settings_import_video'),
+        icon: Icons.download_for_offline_outlined,
+        title: '导入抖音作品',
+        subtitle: '粘贴视频链接或分享文案，解析后加入推荐流顶部',
+        onTap: _importVideo,
+      ),
+      _SettingActionItem(
         key: const ValueKey('settings_clear_hidden'),
         icon: Icons.visibility_off_outlined,
         title: '清除屏蔽记录',
@@ -1100,7 +1112,7 @@ class _SettingsDetailState extends State<_SettingsDetail> {
             Text(
               'Flutter · Material Design 3',
               style: theme.textTheme.labelMedium?.copyWith(
-                color: colors.outline,
+                color: colors.onSurfaceVariant,
               ),
             ),
           ],
@@ -1179,7 +1191,7 @@ class _ColorDot extends StatelessWidget {
   }
 }
 
-/// 开关项，对齐 PiliPlus 的 SetSwitchItem：整行可点，开关缩放 0.8。
+/// 开关项：整行可点，使用 M3 Switch 默认尺寸与触控热区。
 class _SettingSwitchItem extends StatelessWidget {
   const _SettingSwitchItem({
     super.key,
@@ -1201,31 +1213,33 @@ class _SettingSwitchItem extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final enabled = onChanged != null;
-    final titleStyle = theme.textTheme.titleMedium!.copyWith(
-      color: enabled ? null : colors.outline,
-    );
-    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
-      color: colors.outline,
-    );
+    final disabledColor = colors.onSurface.withValues(alpha: .38);
     return ListTile(
-      leading: Icon(icon),
-      title: Text(title, style: titleStyle),
-      subtitle: subtitle == null ? null : Text(subtitle!, style: subtitleStyle),
-      trailing: Transform.scale(
-        scale: 0.8,
-        alignment: Alignment.centerRight,
-        child: Switch(
-          value: value,
-          onChanged: enabled ? (next) => onChanged!(next) : null,
+      leading: Icon(icon, color: enabled ? colors.onSurfaceVariant : disabledColor),
+      title: Text(
+        title,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          color: enabled ? colors.onSurface : disabledColor,
         ),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: enabled ? colors.onSurfaceVariant : disabledColor,
+              ),
+            ),
+      trailing: Switch(
+        value: value,
+        onChanged: enabled ? (next) => onChanged!(next) : null,
       ),
       onTap: enabled ? () => onChanged!(!value) : null,
     );
   }
 }
 
-/// 选择项，对齐 PiliPlus 的 NormalItem + SelectDialog：
-/// 当前值显示在副标题，点击后弹出单选列表，选中即生效。
+/// 选择项：当前值显示在副标题，点击后弹出单选列表，选中即生效。
 class _SettingSelectItem<T> extends StatelessWidget {
   const _SettingSelectItem({
     super.key,
@@ -1253,17 +1267,23 @@ class _SettingSelectItem<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
-      color: theme.colorScheme.outline,
-    );
+    final colors = theme.colorScheme;
     return ListTile(
       leading: Icon(icon),
-      title: Text(title, style: theme.textTheme.titleMedium),
+      title: Text(title, style: theme.textTheme.bodyLarge),
       subtitle: Text(
         note == null ? '当前：$currentLabel' : '当前：$currentLabel\n$note',
-        style: subtitleStyle,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: colors.onSurfaceVariant,
+        ),
       ),
-      trailing: trailing,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (trailing != null) ...[trailing!, const SizedBox(width: 4)],
+          Icon(Icons.expand_more_rounded, color: colors.onSurfaceVariant),
+        ],
+      ),
       onTap: () => showDialog<void>(
         context: context,
         builder: (_) => _SettingSelectDialog<T>(
@@ -1296,14 +1316,20 @@ class _SettingSelectDialog<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final titleStyle = theme.textTheme.titleMedium!;
+    void select(T next) {
+      onSelected(next);
+      Navigator.of(context).pop();
+    }
+
     return AlertDialog(
-      clipBehavior: Clip.hardEdge,
+      clipBehavior: Clip.antiAlias,
       title: Text(title),
-      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-      content: Material(
-        type: MaterialType.transparency,
+      contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+      content: RadioGroup<T>(
+        groupValue: value,
+        onChanged: (next) {
+          if (next != null) select(next);
+        },
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1312,29 +1338,24 @@ class _SettingSelectDialog<T> extends StatelessWidget {
                 ListTile(
                   key: ValueKey('${optionKeyPrefix}_${option.id}'),
                   dense: true,
-                  leading: Icon(
-                    option.value == value
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_unchecked_rounded,
-                    color: option.value == value
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
+                  leading: IgnorePointer(
+                    child: Radio<T>(value: option.value),
                   ),
                   title: option.swatch == null
-                      ? Text(option.label, style: titleStyle)
+                      ? Text(option.label, style: theme.textTheme.bodyLarge)
                       : Row(
                           children: [
                             _ColorDot(color: option.swatch!),
                             const SizedBox(width: 8),
                             Flexible(
-                              child: Text(option.label, style: titleStyle),
+                              child: Text(
+                                option.label,
+                                style: theme.textTheme.bodyLarge,
+                              ),
                             ),
                           ],
                         ),
-                  onTap: () {
-                    onSelected(option.value);
-                    Navigator.of(context).pop();
-                  },
+                  onTap: () => select(option.value),
                 ),
             ],
           ),
@@ -1344,7 +1365,7 @@ class _SettingSelectDialog<T> extends StatelessWidget {
   }
 }
 
-/// 普通操作项，对齐 PiliPlus 的 NormalItem。
+/// 普通操作项。
 class _SettingActionItem extends StatelessWidget {
   const _SettingActionItem({
     super.key,
@@ -1367,18 +1388,32 @@ class _SettingActionItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final titleStyle = theme.textTheme.titleMedium!.copyWith(
-      color: enabled ? null : colors.outline,
-    );
-    final subtitleStyle = theme.textTheme.labelMedium!.copyWith(
-      color: colors.outline,
-    );
+    final active = enabled && onTap != null;
+    final disabledColor = colors.onSurface.withValues(alpha: .38);
     return ListTile(
-      leading: Icon(icon),
-      title: Text(title, style: titleStyle),
-      subtitle: subtitle == null ? null : Text(subtitle!, style: subtitleStyle),
-      trailing: trailing,
-      onTap: enabled ? onTap : null,
+      leading: Icon(
+        icon,
+        color: active ? colors.onSurfaceVariant : disabledColor,
+      ),
+      title: Text(
+        title,
+        style: theme.textTheme.bodyLarge?.copyWith(
+          color: active ? colors.onSurface : disabledColor,
+        ),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: active ? colors.onSurfaceVariant : disabledColor,
+              ),
+            ),
+      trailing: trailing ??
+          (active
+              ? Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant)
+              : null),
+      onTap: active ? onTap : null,
     );
   }
 }
@@ -1400,7 +1435,7 @@ class _StatusBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: error ? colors.errorContainer : colors.tertiaryContainer,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
       ),
       child: IconTheme.merge(
         data: IconThemeData(color: foreground),
