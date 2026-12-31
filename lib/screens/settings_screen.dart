@@ -22,14 +22,18 @@ enum SettingsCategory {
   appearance('外观设置', '主题模式、主题颜色、动态取色、应用字号、沉浸模式', Icons.palette_outlined),
   playback(
     '播放设置',
-    '自动播放、自动连播、单条循环、记忆进度、默认倍速、画面适配',
+    '自动播放、自动连播、单条循环、记忆进度、默认倍速、画面适配、弹幕样式',
     Icons.play_circle_outline_rounded,
   ),
   layout('内容与布局', '启动页、网格密度、作品作者与时间', Icons.grid_view_outlined),
   records('记录与隐私', '观看历史、搜索历史、恢复默认设置', Icons.history_rounded),
   account('账号与登录', '扫码登录、Cookie 登录、退出登录', Icons.account_circle_outlined),
   network('接口设置', '接口地址、连接测试、代理与签名说明', Icons.cloud_outlined),
-  maintenance('清理与维护', '刷新推荐流、导入作品、屏蔽记录、播放进度', Icons.cleaning_services_outlined),
+  maintenance(
+    '清理与维护',
+    '刷新推荐流、导入作品、屏蔽记录、播放进度',
+    Icons.cleaning_services_outlined,
+  ),
   about('关于', '版本信息、使用说明、免责声明、抖音网页版', Icons.info_outline);
 
   const SettingsCategory(this.title, this.subtitle, this.icon);
@@ -290,6 +294,18 @@ const _settingsSearchEntries = <_SettingsSearchEntry>[
     category: SettingsCategory.playback,
     title: '画面适配',
     keywords: '比例 裁剪 填充 完整显示 画面',
+  ),
+  _SettingsSearchEntry(
+    id: 'danmaku_scale',
+    category: SettingsCategory.playback,
+    title: '弹幕字号',
+    keywords: '弹幕 字号 字体 大小 视频 滚动',
+  ),
+  _SettingsSearchEntry(
+    id: 'danmaku_opacity',
+    category: SettingsCategory.playback,
+    title: '弹幕不透明度',
+    keywords: '弹幕 透明度 不透明 清晰 遮挡 视频',
   ),
   _SettingsSearchEntry(
     id: 'startup',
@@ -837,6 +853,42 @@ class _SettingsDetailState extends State<_SettingsDetail> {
           controller.preferences.copyWith(videoFit: fit),
         ),
       ),
+      _SettingSelectItem<DanmakuScale>(
+        key: const ValueKey('settings_danmaku_scale'),
+        icon: Icons.subtitles_rounded,
+        title: '弹幕字号',
+        currentLabel: preferences.danmakuScale.label,
+        note: '只影响播放器里滚动显示的弹幕文字大小，不影响普通字幕与评论。',
+        value: preferences.danmakuScale,
+        options: [
+          for (final scale in DanmakuScale.values)
+            _SettingOption(value: scale, id: scale.name, label: scale.label),
+        ],
+        optionKeyPrefix: 'settings_danmaku_scale',
+        onSelected: (scale) => controller.updatePreferences(
+          controller.preferences.copyWith(danmakuScale: scale),
+        ),
+      ),
+      _SettingSelectItem<DanmakuOpacity>(
+        key: const ValueKey('settings_danmaku_opacity'),
+        icon: Icons.opacity_rounded,
+        title: '弹幕不透明度',
+        currentLabel: preferences.danmakuOpacity.label,
+        note: '越不透明越容易看清文字，越透明越不遮挡画面。',
+        value: preferences.danmakuOpacity,
+        options: [
+          for (final opacity in DanmakuOpacity.values)
+            _SettingOption(
+              value: opacity,
+              id: opacity.name,
+              label: opacity.label,
+            ),
+        ],
+        optionKeyPrefix: 'settings_danmaku_opacity',
+        onSelected: (opacity) => controller.updatePreferences(
+          controller.preferences.copyWith(danmakuOpacity: opacity),
+        ),
+      ),
     ];
   }
 
@@ -1215,7 +1267,10 @@ class _SettingSwitchItem extends StatelessWidget {
     final enabled = onChanged != null;
     final disabledColor = colors.onSurface.withValues(alpha: .38);
     return ListTile(
-      leading: Icon(icon, color: enabled ? colors.onSurfaceVariant : disabledColor),
+      leading: Icon(
+        icon,
+        color: enabled ? colors.onSurfaceVariant : disabledColor,
+      ),
       title: Text(
         title,
         style: theme.textTheme.bodyLarge?.copyWith(
@@ -1338,9 +1393,7 @@ class _SettingSelectDialog<T> extends StatelessWidget {
                 ListTile(
                   key: ValueKey('${optionKeyPrefix}_${option.id}'),
                   dense: true,
-                  leading: IgnorePointer(
-                    child: Radio<T>(value: option.value),
-                  ),
+                  leading: IgnorePointer(child: Radio<T>(value: option.value)),
                   title: option.swatch == null
                       ? Text(option.label, style: theme.textTheme.bodyLarge)
                       : Row(
@@ -1409,9 +1462,13 @@ class _SettingActionItem extends StatelessWidget {
                 color: active ? colors.onSurfaceVariant : disabledColor,
               ),
             ),
-      trailing: trailing ??
+      trailing:
+          trailing ??
           (active
-              ? Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant)
+              ? Icon(
+                  Icons.chevron_right_rounded,
+                  color: colors.onSurfaceVariant,
+                )
               : null),
       onTap: active ? onTap : null,
     );

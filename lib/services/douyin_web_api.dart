@@ -253,7 +253,12 @@ class DouyinWebApi {
   void resetTicketGuard() => _ticketGuard.reset();
 
   /// 当前会话的 Cookie 键值快照（供网页签名桥同步与回写）。
+  ///
+  /// 用户登录 Cookie 尚未经过 `_ensureSession` 合并进 `_cookies` 时也要带上，
+  /// 否则仅走页面桥的接口（如直播发言）会把未登录会话同步给浏览器。
   Map<String, String> sessionCookieMap() => {
+    for (final entry in _userCookies.entries)
+      if (entry.value.isNotEmpty) entry.key: entry.value,
     for (final entry in _cookies.entries)
       if (entry.value.isNotEmpty) entry.key: entry.value,
   };
@@ -968,6 +973,75 @@ class DouyinWebApi {
       searchId: searchId,
     );
     return page.items;
+  }
+
+  /// 在直播间发言（MyDouyin `SendLiveComment`）。
+  ///
+  /// `/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}` 房间页脚本的同源签名，
+  /// 必须经由本机抖音窗口（页面桥）完成；不回落直连，也绝不自动重试。
+  Future<LiveChatMessage> sendLiveComment(LiveRoom room, String text) async {
+    _requireLogin('直播发言');
+    final content = text.trim();
+    if (content.isEmpty || content.runes.length > 50) {
+      throw const DouyinApiException('LIVE_COMMENT_TEXT', '请输入 1 到 50 个字');
+    }
+    if (room.webRid.isEmpty || room.id.isEmpty || room.id == '0') {
+      throw const DouyinApiException('LIVE_ROOM_INVALID', '直播间信息还没准备好');
+    }
+    if (!pageBridgeAvailable) {
+      throw const DouyinApiException(
+        'BRIDGE_UNAVAILABLE',
+        '直播发言需要由抖音窗口页面签名：请在 Web 预览（本机服务 + Edge/Chrome）中使用',
+      );
+    }
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            Uri.parse('$_baseUrl/__douyin/page/live_comment'),
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'webRid': room.webRid,
+              'roomId': room.id,
+              'content': content,
+              'cookies': sessionCookieMap(),
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+    } catch (_) {
+      throw const DouyinApiException(
+        'BRIDGE_UNAVAILABLE',
+        '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
+      );
+    }
+    _absorbResponseCookies(response);
+    Map<String, dynamic>? data;
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic>) data = decoded;
+    } catch (_) {}
+    if (response.statusCode != 200 || data == null) {
+      final message = data?['message'];
+      throw DouyinApiException(
+        'LIVE_COMMENT_FAILED',
+        message is String && message.isNotEmpty
+            ? message
+            : '直播发言失败（HTTP ${response.statusCode}），请稍后重试',
+      );
+    }
+    if (data['ok'] != true) {
+      throw DouyinApiException(
+        '${data['code'] ?? 'LIVE_COMMENT_FAILED'}',
+        '${data['message'] ?? '抖音未接受这条评论，请稍后重试'}',
+      );
+    }
+    final info = data['message'];
+    final map = info is Map ? info : const {};
+    return LiveChatMessage(
+      id: '${map['id'] ?? ''}',
+      nickname: '${map['nickname'] ?? ''}',
+      content: '${map['content'] ?? content}',
+    );
   }
 
   /// 通知中心。

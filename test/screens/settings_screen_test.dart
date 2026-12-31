@@ -79,7 +79,8 @@ bool _isWide(WidgetTester tester) =>
 Finder _verticalScrollable(Finder parent) => find.descendant(
   of: parent,
   matching: find.byWidgetPredicate(
-    (widget) => widget is Scrollable && widget.axisDirection == AxisDirection.down,
+    (widget) =>
+        widget is Scrollable && widget.axisDirection == AxisDirection.down,
   ),
 );
 
@@ -534,6 +535,24 @@ void main() {
         );
         expect(controller.preferences.videoFit, fit);
       }
+      for (final danmakuScale in DanmakuScale.values) {
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_danmaku_scale',
+          'settings_danmaku_scale_${danmakuScale.name}',
+        );
+        expect(controller.preferences.danmakuScale, danmakuScale);
+      }
+      for (final danmakuOpacity in DanmakuOpacity.values) {
+        await _selectOption(
+          tester,
+          'playback',
+          'settings_danmaku_opacity',
+          'settings_danmaku_opacity_${danmakuOpacity.name}',
+        );
+        expect(controller.preferences.danmakuOpacity, danmakuOpacity);
+      }
       await _expectStoredPreferences(controller.preferences);
       for (final density in GridDensity.values) {
         await _selectOption(
@@ -702,17 +721,17 @@ void main() {
     });
   });
 
-    testWidgets('清理与维护分类提供导入作品入口', (tester) async {
-      await _pumpSettings(tester);
-      await _openCategory(tester, 'maintenance');
-      final tile = find.byKey(const ValueKey('settings_import_video'));
-      await _revealIn(tester, _detailScrollable('maintenance'), tile);
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-      expect(find.text('导入抖音作品'), findsWidgets);
-      expect(find.byKey(const ValueKey('import_video_field')), findsOneWidget);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('import_video_field')), findsNothing);
-    });
+  testWidgets('清理与维护分类提供导入作品入口', (tester) async {
+    await _pumpSettings(tester);
+    await _openCategory(tester, 'maintenance');
+    final tile = find.byKey(const ValueKey('settings_import_video'));
+    await _revealIn(tester, _detailScrollable('maintenance'), tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('导入抖音作品'), findsWidgets);
+    expect(find.byKey(const ValueKey('import_video_field')), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('import_video_field')), findsNothing);
+  });
 }

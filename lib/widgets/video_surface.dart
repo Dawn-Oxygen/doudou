@@ -919,6 +919,12 @@ class _VideoSurfaceState extends State<VideoSurface> {
                         child: DanmakuOverlay(
                           items: _danmaku,
                           positionMs: value.position.inMilliseconds,
+                          fontSize:
+                              _preferences?.danmakuScale.fontSize ??
+                              DanmakuScale.medium.fontSize,
+                          opacity:
+                              _preferences?.danmakuOpacity.value ??
+                              DanmakuOpacity.clear.value,
                         ),
                       ),
                   ],

@@ -57,6 +57,32 @@ enum VideoFit {
   }
 }
 
+/// 视频弹幕字号档位。
+enum DanmakuScale {
+  small('小', 12),
+  medium('中', 15),
+  large('大', 19),
+  huge('特大', 24);
+
+  const DanmakuScale(this.label, this.fontSize);
+
+  final String label;
+  final double fontSize;
+}
+
+/// 视频弹幕不透明度档位。
+enum DanmakuOpacity {
+  light('半透明', 0.5),
+  soft('柔和', 0.72),
+  clear('清晰', 0.9),
+  solid('不透明', 1);
+
+  const DanmakuOpacity(this.label, this.value);
+
+  final String label;
+  final double value;
+}
+
 /// 读取画面适配设置。
 ///
 /// 旧版本只保存 `video_fit`，且默认值是裁剪填充；升级后统一迁移为智能适配，
@@ -93,6 +119,8 @@ class AppPreferences {
     this.autoPlayNext = false,
     this.dynamicColor = false,
     this.listenMode = false,
+    this.danmakuScale = DanmakuScale.medium,
+    this.danmakuOpacity = DanmakuOpacity.clear,
   });
 
   static const textScales = [0.9, 1.0, 1.15, 1.3];
@@ -125,6 +153,10 @@ class AppPreferences {
   /// 听视频模式：隐藏视频画面、仅播放声音，切换页面时也继续收听。
   final bool listenMode;
 
+  /// 视频弹幕的文字大小与不透明度。
+  final DanmakuScale danmakuScale;
+  final DanmakuOpacity danmakuOpacity;
+
   AppPreferences copyWith({
     AppColor? color,
     double? textScale,
@@ -142,6 +174,8 @@ class AppPreferences {
     bool? autoPlayNext,
     bool? dynamicColor,
     bool? listenMode,
+    DanmakuScale? danmakuScale,
+    DanmakuOpacity? danmakuOpacity,
   }) => AppPreferences(
     color: color ?? this.color,
     textScale: textScale ?? this.textScale,
@@ -159,6 +193,8 @@ class AppPreferences {
     autoPlayNext: autoPlayNext ?? this.autoPlayNext,
     dynamicColor: dynamicColor ?? this.dynamicColor,
     listenMode: listenMode ?? this.listenMode,
+    danmakuScale: danmakuScale ?? this.danmakuScale,
+    danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
   );
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -212,6 +248,14 @@ class AppPreferences {
       listenMode: json['listen_mode'] is bool
           ? json['listen_mode'] as bool
           : false,
+      danmakuScale: DanmakuScale.values.firstWhere(
+        (value) => value.name == json['danmaku_scale'],
+        orElse: () => DanmakuScale.medium,
+      ),
+      danmakuOpacity: DanmakuOpacity.values.firstWhere(
+        (value) => value.name == json['danmaku_opacity'],
+        orElse: () => DanmakuOpacity.clear,
+      ),
     );
   }
 
@@ -232,5 +276,7 @@ class AppPreferences {
     'auto_play_next': autoPlayNext,
     'dynamic_color': dynamicColor,
     'listen_mode': listenMode,
+    'danmaku_scale': danmakuScale.name,
+    'danmaku_opacity': danmakuOpacity.name,
   };
 }

@@ -73,6 +73,40 @@ void main() {
       }
     });
 
+    test('弹幕字号与不透明度可持久化，旧数据回落默认值', () {
+      for (final scale in DanmakuScale.values) {
+        for (final opacity in DanmakuOpacity.values) {
+          final value = AppPreferences(
+            danmakuScale: scale,
+            danmakuOpacity: opacity,
+          );
+          expect(
+            AppPreferences.fromJson(value.toJson()).toJson(),
+            value.toJson(),
+          );
+          expect(scale.label, isNotEmpty);
+          expect(scale.fontSize, greaterThan(0));
+          expect(opacity.label, isNotEmpty);
+          expect(opacity.value, inInclusiveRange(0, 1));
+        }
+      }
+      expect(
+        AppPreferences.fromJson(const {}).danmakuScale,
+        DanmakuScale.medium,
+      );
+      expect(
+        AppPreferences.fromJson(const {}).danmakuOpacity,
+        DanmakuOpacity.clear,
+      );
+      expect(
+        AppPreferences.fromJson(const {
+          'danmaku_scale': 'unknown',
+          'danmaku_opacity': 9,
+        }).toJson(),
+        const AppPreferences().toJson(),
+      );
+    });
+
     test('智能适配只在竖屏容器里完整显示横屏视频', () {
       const portraitPhone = Size(480, 900);
       const landscapeWindow = Size(900, 480);
@@ -175,6 +209,8 @@ void main() {
         immersiveMode: true,
         autoPlayNext: true,
         dynamicColor: true,
+        danmakuScale: DanmakuScale.large,
+        danmakuOpacity: DanmakuOpacity.solid,
       );
       expect(
         updated.toJson(),
@@ -193,6 +229,8 @@ void main() {
           immersiveMode: true,
           autoPlayNext: true,
           dynamicColor: true,
+          danmakuScale: DanmakuScale.large,
+          danmakuOpacity: DanmakuOpacity.solid,
         ).toJson(),
       );
       expect(value.color, AppColor.blue);

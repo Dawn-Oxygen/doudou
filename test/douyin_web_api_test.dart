@@ -1,10 +1,14 @@
 import 'dart:convert';
 
+import 'package:doudou/models/live_room.dart';
 import 'package:doudou/services/douyin_signature.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+String _cookieHeader(Map<String, String> cookies) =>
+    base64Encode(utf8.encode(jsonEncode(cookies)));
 
 Map<String, dynamic> _aweme() => {
   'aweme_id': '7372484719360687401',
@@ -1460,6 +1464,127 @@ void main() {
       ),
       hasLength(1),
     );
+  });
+
+  group('直播发言 sendLiveComment', () {
+    const room = LiveRoom(
+      id: '7000000000000000001',
+      title: '直播间',
+      webRid: '615189692839',
+    );
+
+    test('走页面桥 /__douyin/page/live_comment，携带直播间与 Cookie', () async {
+      final captured = <Map<String, dynamic>>[];
+      final client = MockClient((request) async {
+        expect(request.method, 'POST');
+        expect(request.url.path, '/__douyin/page/live_comment');
+        captured.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'message': {'id': '999', 'nickname': '我自己', 'content': '主播好'},
+          }),
+          200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'x-douyin-cookies': _cookieHeader({'ttwid': 'refreshed'}),
+          },
+        );
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.configure(baseUrl: 'http://127.0.0.1:8080');
+      api.pageBridgeEnabledOverride = true;
+      api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+      final sent = await api.sendLiveComment(room, ' 主播好 ');
+
+      expect(sent.id, '999');
+      expect(sent.nickname, '我自己');
+      expect(sent.content, '主播好');
+      expect(captured, hasLength(1));
+      final body = captured.single;
+      expect(body['webRid'], '615189692839');
+      expect(body['roomId'], '7000000000000000001');
+      expect(body['content'], '主播好');
+      expect((body['cookies'] as Map)['sessionid'], 'user-session');
+      // 桥回写的 Cookie 会被吸收。
+      expect(api.sessionCookieMap()['ttwid'], 'refreshed');
+    });
+
+    test('校验登录、字数与直播间信息', () async {
+      final client = MockClient((_) async => http.Response('{}', 404));
+      final api = _api(client);
+      addTearDown(api.close);
+      api.configure(baseUrl: 'http://127.0.0.1:8080');
+      api.pageBridgeEnabledOverride = true;
+
+      await expectLater(
+        () => api.sendLiveComment(room, '你好'),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.code,
+            'code',
+            'LOGIN_REQUIRED',
+          ),
+        ),
+      );
+      api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+      await expectLater(
+        () => api.sendLiveComment(room, '   '),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.message,
+            'message',
+            '请输入 1 到 50 个字',
+          ),
+        ),
+      );
+      await expectLater(
+        () => api.sendLiveComment(room, '字' * 51),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.message,
+            'message',
+            '请输入 1 到 50 个字',
+          ),
+        ),
+      );
+      await expectLater(
+        () => api.sendLiveComment(const LiveRoom(id: '1', title: '无房间号'), '你好'),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.message,
+            'message',
+            '直播间信息还没准备好',
+          ),
+        ),
+      );
+    });
+
+    test('非 Web 预览没有页面桥时给出明确提示且不发请求', () async {
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls += 1;
+        return http.Response('{}', 404);
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+      await expectLater(
+        () => api.sendLiveComment(room, '你好'),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.code,
+            'code',
+            'BRIDGE_UNAVAILABLE',
+          ),
+        ),
+      );
+      expect(calls, 0);
+    });
   });
 
   test('不感兴趣上报走 commit/dislike/item，aweme_id 同时在 query 与表单', () async {

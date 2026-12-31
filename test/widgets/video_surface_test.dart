@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:doudou/app_routes.dart';
 import 'package:doudou/models/app_preferences.dart';
+import 'package:doudou/models/danmaku.dart';
 import 'package:doudou/models/video_post.dart';
 import 'package:doudou/screens/search_screen.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/services/video_preloader.dart';
 import 'package:doudou/state/app_controller.dart';
+import 'package:doudou/widgets/danmaku_overlay.dart';
 import 'package:doudou/widgets/post_feed_page.dart';
 import 'package:doudou/widgets/video_surface.dart';
 import 'package:flutter/material.dart';
@@ -189,6 +191,22 @@ void _expectFit(
   final videoBox = widget.child! as SizedBox;
   expect(videoBox.width, videoSize.width);
   expect(videoBox.height, videoSize.height);
+}
+
+class _DanmakuApi extends DouyinWebApi {
+  _DanmakuApi()
+    : super(client: MockClient((_) async => http.Response('{}', 404)));
+
+  @override
+  Future<DanmakuPage> fetchDanmaku(
+    VideoPost post, {
+    int durationMs = 60000,
+    int segmentMs = 30000,
+    int maxSegments = 4,
+  }) async => const DanmakuPage(
+    items: [Danmaku(id: 'd1', text: '测试弹幕', offsetTime: 0)],
+    total: 1,
+  );
 }
 
 void _surfaceTest(
@@ -1285,6 +1303,59 @@ void main() {
         isTrue,
       );
       await _closeOptions(tester);
+      expect(tester.takeException(), isNull);
+    });
+
+    _surfaceTest('弹幕字号与不透明度跟随设置', (tester) async {
+      final controller = AppController(api: _DanmakuApi());
+      addTearDown(controller.dispose);
+      await controller.updatePreferences(
+        const AppPreferences(
+          danmakuScale: DanmakuScale.huge,
+          danmakuOpacity: DanmakuOpacity.solid,
+        ),
+      );
+      await tester.pumpWidget(
+        AppScope(
+          controller: controller,
+          child: const MaterialApp(
+            home: Scaffold(body: VideoSurface(post: _post, active: true)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 打开播放设置启用弹幕。
+      final rect = tester.getRect(_surface);
+      await tester.longPressAt(
+        Offset(rect.left + rect.width * .75, rect.center.dy),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player_danmaku_switch')));
+      // 弹幕浮层自带 50ms 定时重绘，启用后不能用 pumpAndSettle。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final overlay = tester.widget<DanmakuOverlay>(
+        find.byType(DanmakuOverlay),
+      );
+      expect(overlay.fontSize, DanmakuScale.huge.fontSize);
+      expect(overlay.opacity, DanmakuOpacity.solid.value);
+
+      // 运行中改设置，浮层立即跟随。
+      await controller.updatePreferences(
+        controller.preferences.copyWith(
+          danmakuScale: DanmakuScale.small,
+          danmakuOpacity: DanmakuOpacity.light,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final updated = tester.widget<DanmakuOverlay>(
+        find.byType(DanmakuOverlay),
+      );
+      expect(updated.fontSize, DanmakuScale.small.fontSize);
+      expect(updated.opacity, DanmakuOpacity.light.value);
       expect(tester.takeException(), isNull);
     });
   });

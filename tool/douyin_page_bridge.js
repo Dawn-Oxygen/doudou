@@ -479,9 +479,10 @@ class DouyinPageBridge {
       await this._ensureCdp();
       href = '';
     }
+    // 只有 www.douyin.com 页面能同源签名写请求；从直播房间页回来时也要 Navigate 回来。
     const onDouyin = (() => {
       try {
-        return new URL(href).hostname.endsWith('douyin.com');
+        return new URL(href).hostname === 'www.douyin.com';
       } catch (_) {
         return false;
       }
@@ -645,6 +646,175 @@ class DouyinPageBridge {
     const merged = await this._unifyWriteCookies({ ...baseMap, ...latest });
     this.lastClientSession = merged.sessionid || merged.sessionid_ss || this.lastClientSession;
     return merged;
+  }
+
+  // 在直播房间页发言：/webcast/room/chat/ 只接受同源房间页脚本签名，
+  // 因此先把窗口导航到 live.douyin.com/{webRid}，等页面 bdms 就绪后发一次 XHR。
+  // 对齐 MyDouyin internal/dy/live_comment.go（SendLiveComment）。
+  async sendLiveComment({ webRid, roomId, content, cookies = {} }) {
+    return this.runExclusive(async () => {
+      const rid = String(webRid || '').trim();
+      const room = String(roomId || '').trim();
+      const text = String(content || '').trim();
+      if (!rid || !/^\d+$/.test(rid) || !/^\d+$/.test(room) || room === '0') {
+        return { ok: false, code: 'LIVE_ROOM_INVALID', message: '直播间信息还没准备好' };
+      }
+      if (!text || [...text].length > 50) {
+        return { ok: false, code: 'LIVE_COMMENT_TEXT', message: '请输入 1 到 50 个字' };
+      }
+      const baseCookies = await this._syncBefore(cookies);
+      const roomUrl = `https://live.douyin.com/${rid}`;
+      const roomPath = `/${rid}`;
+      let onRoom = false;
+      try {
+        const href = String(await this.cdp.evaluate('location.href', 5000) || '');
+        const u = new URL(href);
+        onRoom = u.origin === 'https://live.douyin.com' && u.pathname.replace(/\/+$/, '') === roomPath;
+      } catch (_) {}
+      if (!onRoom) {
+        try {
+          await this.cdp.send('Page.navigate', { url: roomUrl });
+          await this._waitForDocument(15000);
+        } catch (_) {
+          // 导航中的上下文错误交给下面的就绪轮询兜底。
+        }
+      }
+
+      // 等房间页可签名；期间持续静音页面视频，避免隐藏窗口外放直播声音。
+      let ready = false;
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        try {
+          const state = await this.cdp.evaluate(`(() => {
+  document.querySelectorAll('video,audio').forEach((m) => { m.muted = true; try { m.pause(); } catch (_) {} });
+  return JSON.stringify({
+    ready: location.origin === 'https://live.douyin.com' &&
+      location.pathname.replace(/\\/+$/, '') === ${JSON.stringify(roomPath)} &&
+      document.readyState !== 'loading' &&
+      typeof window.bdms === 'object',
+  });
+})()`, 5000);
+          if (JSON.parse(state || '{}').ready) {
+            ready = true;
+            break;
+          }
+        } catch (_) {
+          // 页面还在导航。
+        }
+        await sleep(300);
+      }
+      if (!ready) {
+        await this._leaveLiveRoom();
+        return { ok: false, code: 'LIVE_PAGE_NOT_READY', message: '直播间页面还没准备好，请稍后再试' };
+      }
+
+      const args = JSON.stringify([rid, room, text]);
+      const expression = `(async () => {
+  const [webRID, roomID, text] = ${args};
+  document.querySelectorAll('video,audio').forEach((m) => { m.muted = true; try { m.pause(); } catch (_) {} });
+  const path = location.pathname.replace(/\\/+$/, '');
+  if (location.origin !== 'https://live.douyin.com' || path !== '/' + webRID ||
+      document.readyState === 'loading' || typeof window.bdms !== 'object') {
+    return { error: '直播间还没准备好，请稍后再试' };
+  }
+  const url = new URL('/webcast/room/chat/', location.origin);
+  url.search = new URLSearchParams({
+    aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
+    language: navigator.language,
+    enter_from: (window.__INVISIBLE_QUERY__ && window.__INVISIBLE_QUERY__.enter_from_merge) || '',
+    cookie_enabled: navigator.cookieEnabled, screen_width: screen.width, screen_height: screen.height,
+    browser_language: navigator.language, browser_platform: navigator.platform,
+    room_id: roomID, content: text, type: '0',
+  });
+  return await new Promise((resolve) => {
+    const req = new XMLHttpRequest();
+    req.open('GET', url.href);
+    req.withCredentials = true;
+    req.timeout = 8000;
+    req.setRequestHeader('Content-Type', 'application/json');
+    req.onload = () => resolve({ http: req.status, body: req.responseText });
+    req.onerror = req.ontimeout = req.onabort = () => resolve({});
+    req.send();
+  });
+})()`;
+
+      let reply = null;
+      try {
+        reply = await this.cdp.evaluate(expression, 20000);
+      } catch (_) {
+        reply = null;
+      }
+      const result = this._parseLiveCommentReply(reply, text);
+      await this._leaveLiveRoom();
+      const updated = await this._syncAfter(baseCookies);
+      return { ...result, cookies: updated };
+    });
+  }
+
+  async _leaveLiveRoom() {
+    // 播报结束后把窗口放回 www.douyin.com，后续写请求才能同源签名。
+    try {
+      await this.cdp.send('Page.navigate', { url: 'https://www.douyin.com/' });
+    } catch (_) {}
+  }
+
+  _parseLiveCommentReply(reply, text) {
+    const unconfirmed = (detail) => {
+      console.warn(`[page-bridge] live comment unconfirmed: ${detail}`);
+      return {
+        ok: false,
+        code: 'LIVE_COMMENT_UNCONFIRMED',
+        message: '没收到抖音的发送确认，请先查看互动栏再重试',
+      };
+    };
+    if (!reply || typeof reply !== 'object') return unconfirmed('empty reply');
+    if (reply.error) {
+      return { ok: false, code: 'LIVE_PAGE_NOT_READY', message: String(reply.error) };
+    }
+    if (!reply.http) return unconfirmed('network error or timeout');
+    let data;
+    try {
+      data = JSON.parse(reply.body || '');
+    } catch (_) {
+      return unconfirmed(`HTTP ${reply.http} non-JSON body`);
+    }
+    if (reply.http !== 200 || !data || typeof data !== 'object' || typeof data.status_code !== 'number') {
+      return unconfirmed(`HTTP ${reply.http} status_code=${data && data.status_code}`);
+    }
+    if (data.status_code !== 0) {
+      const info = data.data && typeof data.data === 'object' ? data.data : data;
+      for (const field of ['prompts', 'toast']) {
+        const reason = typeof info[field] === 'string' ? info[field].trim() : '';
+        if (reason) {
+          return {
+            ok: false,
+            code: `LIVE_COMMENT_${data.status_code}`,
+            message: [...reason].slice(0, 100).join(''),
+          };
+        }
+      }
+      if (data.status_code === 50001) {
+        return { ok: false, code: 'LIVE_COMMENT_MUTED', message: '你在这个直播间被禁言了' };
+      }
+      if (data.status_code === 50008) {
+        return { ok: false, code: 'LIVE_COMMENT_TOO_LONG', message: '评论超出抖音的字数限制' };
+      }
+      return {
+        ok: false,
+        code: `LIVE_COMMENT_${data.status_code}`,
+        message: `抖音未接受评论（${data.status_code}）`,
+      };
+    }
+    const info = data.data && typeof data.data === 'object' ? data.data : {};
+    const user = info.user && typeof info.user === 'object' ? info.user : {};
+    return {
+      ok: true,
+      message: {
+        id: info.msg_id_str != null ? String(info.msg_id_str) : '',
+        nickname: typeof user.nickname === 'string' ? user.nickname : '',
+        content: typeof info.content === 'string' && info.content ? info.content : text,
+      },
+    };
   }
 
   // 在页面里执行一次官方 fetch，并由抖音自己的脚本完成签名与安全头注入。

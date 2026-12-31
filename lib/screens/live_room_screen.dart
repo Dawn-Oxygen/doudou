@@ -6,11 +6,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/live_room.dart';
 import '../models/video_post.dart';
+import '../services/douyin_web_api.dart';
 import '../services/live_chat_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/live_player.dart';
+import '../widgets/login_sheet.dart';
 import '../widgets/ui_kit.dart';
 
 Future<void> showLiveRoomScreen(BuildContext context, LiveRoom room) {
@@ -36,6 +38,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   DouyinLiveChat? _chat;
   StreamSubscription<LiveChatMessage>? _chatSubscription;
   final List<LiveChatMessage> _chatMessages = <LiveChatMessage>[];
+  final _commentController = TextEditingController();
+  bool _sendingComment = false;
 
   @override
   void initState() {
@@ -47,7 +51,133 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   void dispose() {
     _chatSubscription?.cancel();
     _chat?.close();
+    _commentController.dispose();
     super.dispose();
+  }
+
+  /// 在直播间发言：抖音只接受房间页同源签名，需 Web 预览配合本机抖音窗口。
+  Future<void> _sendComment() async {
+    final text = _commentController.text.trim();
+    if (text.isEmpty || _sendingComment) return;
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      unawaited(showLoginSheet(context));
+      return;
+    }
+    if (!app.api.pageBridgeAvailable) {
+      showAppSnackBar(context, '直播发言需要 Web 预览配合本机抖音窗口签名，当前平台暂不支持');
+      return;
+    }
+    setState(() => _sendingComment = true);
+    try {
+      final sent = await app.api.sendLiveComment(widget.room, text);
+      if (!mounted) return;
+      _commentController.clear();
+      FocusScope.of(context).unfocus();
+      setState(() {
+        _sendingComment = false;
+        _chatMessages.insert(
+          0,
+          LiveChatMessage(
+            id: sent.id.isEmpty
+                ? 'local-${DateTime.now().millisecondsSinceEpoch}'
+                : sent.id,
+            nickname: sent.nickname.isEmpty ? '我' : sent.nickname,
+            content: sent.content,
+          ),
+        );
+        if (_chatMessages.length > 40) _chatMessages.removeLast();
+      });
+      showAppSnackBar(context, '已发送到直播间');
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _sendingComment = false);
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '直播发言失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sendingComment = false);
+      showAppSnackBar(context, '直播发言失败，请稍后重试');
+    }
+  }
+
+  Widget _buildCommentInput(BuildContext context, {bool onMedia = true}) {
+    final colors = Theme.of(context).colorScheme;
+    final foreground = onMedia ? AppTheme.onOverlay : colors.onSurface;
+    final hintColor = onMedia
+        ? AppTheme.onOverlayVariant
+        : colors.onSurfaceVariant;
+    final fill = onMedia
+        ? AppTheme.overlayScrim
+        : colors.surfaceContainerHighest;
+    final busy = _sendingComment;
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            key: const ValueKey('live_comment_input'),
+            controller: _commentController,
+            enabled: !busy,
+            maxLength: 50,
+            maxLines: 1,
+            textInputAction: TextInputAction.send,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: foreground),
+            decoration: InputDecoration(
+              counterText: '',
+              isDense: true,
+              hintText: '和主播聊两句…',
+              hintStyle: TextStyle(color: hintColor),
+              filled: true,
+              fillColor: fill,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+                borderSide: BorderSide.none,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+                borderSide: BorderSide.none,
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+                borderSide: const BorderSide(
+                  color: AppTheme.accent,
+                  width: 1.5,
+                ),
+              ),
+            ),
+            onSubmitted: (_) => _sendComment(),
+          ),
+        ),
+        const SizedBox(width: 8),
+        IconButton.filled(
+          key: const ValueKey('live_comment_send'),
+          onPressed: busy ? null : _sendComment,
+          style: IconButton.styleFrom(
+            backgroundColor: AppTheme.accent,
+            foregroundColor: AppTheme.mediaSurface,
+            disabledBackgroundColor: AppTheme.overlayScrim,
+          ),
+          tooltip: '发送',
+          icon: busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppTheme.onOverlay,
+                  ),
+                )
+              : const Icon(Icons.send_rounded),
+        ),
+      ],
+    );
   }
 
   void _startChat() {
@@ -137,7 +267,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 Positioned(
                   left: 16,
                   right: 56,
-                  bottom: 104,
+                  bottom: 152,
                   child: IgnorePointer(
                     child: GlassPanel(
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -187,84 +317,93 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 right: 16,
                 bottom: 16,
                 child: GlassPanel(
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      NetworkAvatar(url: room.avatar, size: 42),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              room.title.isEmpty
-                                  ? '${room.nickname}的直播间'
-                                  : room.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium
-                                  ?.copyWith(color: AppTheme.onOverlay),
-                            ),
-                            const SizedBox(height: 3),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 2,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+                      Row(
+                        children: [
+                          NetworkAvatar(url: room.avatar, size: 42),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                const IconPill(
-                                  icon: Icons.sensors_rounded,
-                                  label: '直播中',
-                                  color: AppTheme.like,
-                                ),
                                 Text(
-                                  '${formatCount(room.viewers)} 人观看',
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        color: AppTheme.onOverlayVariant,
-                                      ),
+                                  room.title.isEmpty
+                                      ? '${room.nickname}的直播间'
+                                      : room.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleMedium
+                                      ?.copyWith(color: AppTheme.onOverlay),
+                                ),
+                                const SizedBox(height: 3),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    const IconPill(
+                                      icon: Icons.sensors_rounded,
+                                      label: '直播中',
+                                      color: AppTheme.like,
+                                    ),
+                                    Text(
+                                      '${formatCount(room.viewers)} 人观看',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            color: AppTheme.onOverlayVariant,
+                                          ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: _cycleQuality,
-                        tooltip: '切换清晰度',
-                        color: AppTheme.onOverlay,
-                        icon: const Icon(Icons.hd_rounded),
-                      ),
-                      if (!kIsWeb)
-                        IconButton(
-                          onPressed: () => _switchProtocol(!_preferFlv),
-                          tooltip: _preferFlv ? '切到 HLS' : '切到 FLV',
-                          color: AppTheme.onOverlay,
-                          icon: Icon(
-                            _preferFlv
-                                ? Icons.swap_horiz_rounded
-                                : Icons.high_quality_rounded,
                           ),
-                        ),
-                      IconButton(
-                        onPressed: () {
-                          setState(() {
-                            _urls = room.streamUrls(
-                              quality: _quality,
-                              preferFlv: _preferFlv,
-                            );
-                            _reloadKey += 1;
-                          });
-                        },
-                        tooltip: '重连',
-                        color: AppTheme.onOverlay,
-                        icon: const Icon(Icons.refresh_rounded),
+                          IconButton(
+                            onPressed: _cycleQuality,
+                            tooltip: '切换清晰度',
+                            color: AppTheme.onOverlay,
+                            icon: const Icon(Icons.hd_rounded),
+                          ),
+                          if (!kIsWeb)
+                            IconButton(
+                              onPressed: () => _switchProtocol(!_preferFlv),
+                              tooltip: _preferFlv ? '切到 HLS' : '切到 FLV',
+                              color: AppTheme.onOverlay,
+                              icon: Icon(
+                                _preferFlv
+                                    ? Icons.swap_horiz_rounded
+                                    : Icons.high_quality_rounded,
+                              ),
+                            ),
+                          IconButton(
+                            onPressed: () {
+                              setState(() {
+                                _urls = room.streamUrls(
+                                  quality: _quality,
+                                  preferFlv: _preferFlv,
+                                );
+                                _reloadKey += 1;
+                              });
+                            },
+                            tooltip: '重连',
+                            color: AppTheme.onOverlay,
+                            icon: const Icon(Icons.refresh_rounded),
+                          ),
+                          IconButton(
+                            onPressed: _openRoom,
+                            tooltip: '在抖音打开',
+                            color: AppTheme.onOverlay,
+                            icon: const Icon(Icons.open_in_new_rounded),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        onPressed: _openRoom,
-                        tooltip: '在抖音打开',
-                        color: AppTheme.onOverlay,
-                        icon: const Icon(Icons.open_in_new_rounded),
-                      ),
+                      const SizedBox(height: 10),
+                      _buildCommentInput(context),
                     ],
                   ),
                 ),
@@ -281,7 +420,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 Container(
                   width: 340,
                   color: theme.colorScheme.surface,
-                  child: _LiveSidePanel(room: room, messages: _chatMessages),
+                  child: _LiveSidePanel(
+                    room: room,
+                    messages: _chatMessages,
+                    commentInput: _buildCommentInput(context, onMedia: false),
+                  ),
                 ),
               ],
             ),
@@ -293,10 +436,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 }
 
 class _LiveSidePanel extends StatelessWidget {
-  const _LiveSidePanel({required this.room, required this.messages});
+  const _LiveSidePanel({
+    required this.room,
+    required this.messages,
+    required this.commentInput,
+  });
 
   final LiveRoom room;
   final List<LiveChatMessage> messages;
+  final Widget commentInput;
 
   @override
   Widget build(BuildContext context) {
@@ -417,8 +565,10 @@ class _LiveSidePanel extends StatelessWidget {
                   ),
                 ),
               const SizedBox(height: 12),
+              commentInput,
+              const SizedBox(height: 8),
               Text(
-                '公开聊天只读展示；发言与设备票据相关，请前往抖音 App。',
+                '发言经由本机抖音窗口的房间页签名发出，仅在 Web 预览可用；送礼、点赞等能力暂未接入。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                   height: 1.5,
