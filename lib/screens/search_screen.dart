@@ -105,8 +105,10 @@ class SearchScreen extends StatefulWidget {
   State<SearchScreen> createState() => _SearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
+class _SearchScreenState extends State<SearchScreen>
+    with SingleTickerProviderStateMixin {
   late final TextEditingController _input;
+  late final TabController _channelTabs;
   late String _query;
   bool _submitted = false;
   int _sortType = 0;
@@ -146,6 +148,10 @@ class _SearchScreenState extends State<SearchScreen> {
     _submitted = _query.isNotEmpty;
     _input = TextEditingController(text: _query);
     _input.addListener(_onInputChanged);
+    _channelTabs = TabController(
+      length: SearchChannel.values.length,
+      vsync: this,
+    );
     if (_submitted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -159,6 +165,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _suggestTimer?.cancel();
     _input.removeListener(_onInputChanged);
     _input.dispose();
+    _channelTabs.dispose();
     super.dispose();
   }
 
@@ -218,9 +225,19 @@ class _SearchScreenState extends State<SearchScreen> {
     unawaited(AppScope.of(context).rememberSearch(query));
   }
 
+  void _onChannelChanged(SearchChannel value) {
+    if (value == _channel) return;
+    setState(() {
+      _channel = value;
+      _searchId = '';
+      _searchBacktrace = '';
+    });
+  }
+
   void _reset() {
     _suggestTimer?.cancel();
     _input.clear();
+    _channelTabs.index = 0;
     setState(() {
       _query = '';
       _submitted = false;
@@ -272,19 +289,15 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         bottom: PreferredSize(
           preferredSize: Size.fromHeight(
-            _submitted ? (showFilters ? 118 : 60) : 0,
+            _submitted ? (showFilters ? 102 : 50) : 0,
           ),
           child: !_submitted
               ? const SizedBox.shrink()
               : Column(
                   children: [
                     _ChannelBar(
-                      selected: _channel,
-                      onChanged: (value) => setState(() {
-                        _channel = value;
-                        _searchId = '';
-                        _searchBacktrace = '';
-                      }),
+                      controller: _channelTabs,
+                      onChanged: _onChannelChanged,
                     ),
                     if (showFilters)
                       _SearchFilterBar(
@@ -375,32 +388,34 @@ class _SearchScreenState extends State<SearchScreen> {
 }
 
 class _ChannelBar extends StatelessWidget {
-  const _ChannelBar({required this.selected, required this.onChanged});
+  const _ChannelBar({required this.controller, required this.onChanged});
 
-  final SearchChannel selected;
+  final TabController controller;
   final ValueChanged<SearchChannel> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 54,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        children: [
-          for (final channel in SearchChannel.values)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                avatar: Icon(channel.icon, size: 16),
-                label: Text(channel.label),
-                selected: selected == channel,
-                showCheckmark: false,
-                onSelected: (_) => onChanged(channel),
-              ),
+    return TabBar(
+      key: const ValueKey('search_channel_tabs'),
+      controller: controller,
+      // 等宽四栏在 320 宽 + 放大字号下仍要放得下图标与两字标签。
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      onTap: (index) => onChanged(SearchChannel.values[index]),
+      tabs: [
+        for (final channel in SearchChannel.values)
+          Tab(
+            key: ValueKey('search_channel_${channel.name}'),
+            height: 46,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(channel.icon, size: 18),
+                const SizedBox(width: 6),
+                Text(channel.label),
+              ],
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }

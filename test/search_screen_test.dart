@@ -298,7 +298,10 @@ void main() {
     await tester.pumpWidget(_app(controller));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '视频'));
+    expect(find.byType(TabBar), findsOneWidget);
+    expect(find.byType(Tab), findsNWidgets(4));
+    expect(tester.widget<TabBar>(find.byType(TabBar)).controller?.index, 0);
+    await tester.tap(find.byKey(const ValueKey('search_channel_video')));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     final video = requests.lastWhere(
@@ -307,7 +310,7 @@ void main() {
     expect(video.queryParameters['search_channel'], 'aweme_video_web');
     expect(find.byType(PostGridCard), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '用户'));
+    await tester.tap(find.byKey(const ValueKey('search_channel_user')));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     final user = requests.lastWhere(
@@ -316,7 +319,7 @@ void main() {
     expect(user.queryParameters['search_channel'], 'aweme_user_web');
     expect(find.text('搜索用户'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(ChoiceChip, '直播'));
+    await tester.tap(find.byKey(const ValueKey('search_channel_live')));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     final live = requests.lastWhere(
@@ -324,6 +327,27 @@ void main() {
     );
     expect(live.queryParameters['search_channel'], 'aweme_live');
     expect(find.text('唱歌直播'), findsOneWidget);
+  });
+
+  testWidgets('窄屏与放大字号下分类 Tab 栏不溢出', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final controller = await _controller(loggedIn: true);
+
+    await tester.pumpWidget(_app(controller));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TabBar), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('search_channel_video')));
+    await tester.pumpAndSettle();
+    final tabBar = tester.widget<TabBar>(find.byType(TabBar));
+    expect(tabBar.controller?.index, 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('空搜索页加载热榜并提供完整热榜入口', (tester) async {
