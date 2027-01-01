@@ -15,8 +15,21 @@ const WRITE_COOKIE_NAMES = new Set([
   'sessionid_ss',
   'sid_tt',
   'sid_guard',
+  'uid_tt',
+  'uid_tt_ss',
   'passport_csrf_token',
   'passport_csrf_token_default',
+]);
+
+// 账号绑定最强的会话键：客户端有登录态时，这些键在浏览器里必须与客户端一致，
+// 客户端没有的值（如 minimal cookie 未带 sid_guard）也要清掉浏览器旧值，避免混用两个账号。
+const SESSION_IDENTITY_COOKIE_NAMES = new Set([
+  'sessionid',
+  'sessionid_ss',
+  'sid_tt',
+  'sid_guard',
+  'uid_tt',
+  'uid_tt_ss',
 ]);
 
 const SIGN_BASE_PARAMS =
@@ -612,32 +625,46 @@ class DouyinPageBridge {
     }
   }
 
-  // 对齐 MyDouyin 的 syncCookies / PrepareDouyinWrite：浏览器自身续期的 Cookie 不被旧值覆盖，
-  // 写入域 www-hj.douyin.com 补齐登录 Cookie。
+  // 把客户端的登录会话键完整镜像到浏览器：有值的覆盖，无值的删除，
+  // 避免 sessionid 来自 A、sid_guard 来自 B 的混合会话被抖音判定异常并踢下线。
+  async _applyClientSession(clientCookies) {
+    for (const name of WRITE_COOKIE_NAMES) {
+      const value = String(clientCookies?.[name] || '');
+      if (!value && !SESSION_IDENTITY_COOKIE_NAMES.has(name)) continue;
+      for (const domain of ['www.douyin.com', 'www-hj.douyin.com', '.douyin.com']) {
+        try {
+          await this.cdp.send('Network.deleteCookies', { name, domain });
+        } catch (_) {}
+      }
+      if (value) {
+        await this._writeCookieSet([{ name, value, domain: '.douyin.com' }]);
+      }
+    }
+  }
+
+  // 对齐 MyDouyin 的 syncCookies / PrepareDouyinWrite：浏览器自身续期的普通 Cookie 不被旧值覆盖，
+  // 但客户端登录态存在时总是以客户端会话为准，防止浏览器里残留/变化的其他账号覆盖当前账号。
   async _syncBefore(clientCookies) {
     await this._ensureDouyinTab();
     let browserMap = await this._exportCookies();
-    const browserSession = browserMap.sessionid || browserMap.sessionid_ss || '';
     const clientSession = clientCookies?.sessionid || clientCookies?.sessionid_ss || '';
 
-    if (clientSession && clientSession !== browserSession && clientSession !== this.lastClientSession) {
-      // 客户端刚完成了一次新登录，推入浏览器（仅当与浏览器当前登录不同且不是已知旧值）。
-      await this._pushClientCookies(clientCookies);
+    if (clientSession) {
+      await this._applyClientSession(clientCookies);
       browserMap = await this._exportCookies();
-    } else {
-      // 浏览器为权威 Cookie 源；只补浏览器尚未持有的键。
-      const missing = {};
-      for (const [k, v] of Object.entries(clientCookies || {})) {
-        if (v && !browserMap[k]) missing[k] = v;
-      }
-      if (Object.keys(missing).length) {
-        await this._pushClientCookies(missing);
-        browserMap = await this._exportCookies();
-      }
+    }
+    // 其余 Cookie 只补浏览器尚未持有的键，保留浏览器自身续期的值。
+    const missing = {};
+    for (const [k, v] of Object.entries(clientCookies || {})) {
+      if (v && !browserMap[k]) missing[k] = v;
+    }
+    if (Object.keys(missing).length) {
+      await this._pushClientCookies(missing);
+      browserMap = await this._exportCookies();
     }
 
     browserMap = await this._unifyWriteCookies(browserMap);
-    this.lastClientSession = browserMap.sessionid || browserMap.sessionid_ss || clientSession;
+    this.lastClientSession = clientSession || browserMap.sessionid || browserMap.sessionid_ss || '';
     return browserMap;
   }
 

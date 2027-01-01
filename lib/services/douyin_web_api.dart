@@ -299,7 +299,7 @@ class DouyinWebApi {
           )
           .timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) return false;
-      _absorbResponseCookies(response);
+      _absorbResponseCookies(response, fromPageBridge: true);
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       return data is Map && data['ok'] == true;
     } catch (_) {
@@ -1014,7 +1014,7 @@ class DouyinWebApi {
         '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
       );
     }
-    _absorbResponseCookies(response);
+    _absorbResponseCookies(response, fromPageBridge: true);
     Map<String, dynamic>? data;
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
@@ -2660,7 +2660,7 @@ class DouyinWebApi {
     } catch (error) {
       throw _PageBridgeOffline('$error');
     }
-    _absorbResponseCookies(response);
+    _absorbResponseCookies(response, fromPageBridge: true);
     if (response.statusCode != 200) {
       throw _PageBridgeOffline('HTTP ${response.statusCode}');
     }
@@ -3014,12 +3014,61 @@ class DouyinWebApi {
     };
   }
 
-  void _absorbResponseCookies(http.Response response) {
+  /// 会随账号切换的会话 Cookie：被浏览器旧会话覆盖会直接导致掉线或被换号。
+  static const _sessionBoundCookieKeys = <String>{
+    'sessionid',
+    'sessionid_ss',
+    'sid_tt',
+    'sid_guard',
+    'uid_tt',
+    'uid_tt_ss',
+    'passport_csrf_token',
+    'passport_csrf_token_default',
+  };
+
+  void _absorbResponseCookies(
+    http.Response response, {
+    bool fromPageBridge = false,
+  }) {
     final updates = <String, String>{
       ..._parseSetCookieHeader(response.headers['set-cookie']),
       ..._decodeCookieHeaderMap(response.headers['x-douyin-cookies']),
     };
     if (updates.isEmpty) return;
+    if (fromPageBridge && !hasUserCookie) {
+      // 匿名会话不接收页面桥浏览器里的登录 Cookie，避免把浏览器账号误当成 App 登录态。
+      for (final key in _sessionBoundCookieKeys) {
+        updates.remove(key);
+      }
+      if (updates.isEmpty) return;
+    } else if (fromPageBridge) {
+      // 页面桥回传的是整个浏览器 Cookie 镜像，可能来自浏览器里残留的别的账号。
+      // 会话标识冲突时整组丢弃，不能让一次写请求把当前登录态换掉。
+      final currentSid = _userCookies['sessionid'] ?? '';
+      final currentSsid = _userCookies['sessionid_ss'] ?? '';
+      final incomingSid = updates['sessionid'] ?? '';
+      final incomingSsid = updates['sessionid_ss'] ?? '';
+      bool conflicts(String incoming, String own, String otherOwn) {
+        if (incoming.isEmpty) return false;
+        if (own.isNotEmpty) return incoming != own;
+        return otherOwn.isNotEmpty && incoming != otherOwn;
+      }
+
+      final conflict =
+          conflicts(incomingSid, currentSid, currentSsid) ||
+          conflicts(incomingSsid, currentSsid, currentSid);
+      if (conflict) {
+        for (final key in _sessionBoundCookieKeys) {
+          updates.remove(key);
+        }
+      } else {
+        // 客户端原本没有的 sessionid / sessionid_ss 不因镜像回传而凭空多出。
+        for (final key in const ['sessionid', 'sessionid_ss']) {
+          if ((_userCookies[key] ?? '').isEmpty) updates.remove(key);
+        }
+      }
+      if (updates.isEmpty) return;
+    }
 
     const userSessionKeys = {
       'sessionid',

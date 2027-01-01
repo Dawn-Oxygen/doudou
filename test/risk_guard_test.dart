@@ -283,6 +283,77 @@ void main() {
       expect(api.sessionCookieMap()['sid_guard'], 'bridge-guard');
     });
 
+    test('页面桥回传浏览器里其他账号的会话时不得覆盖当前登录 Cookie', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/__douyin/page/fetch') {
+          return _bridgeReply(
+            {'ok': true, 'http': 200, 'code': 0, 'text': '{"status_code":0}'},
+            cookies: {
+              'sessionid': 'other-sid',
+              'sessionid_ss': 'other-ss',
+              'sid_guard': 'other-guard',
+              'uid_tt': 'other-uid',
+              'passport_csrf_token': 'other-csrf',
+              'msToken': 'renewed-ms',
+            },
+          );
+        }
+        return _json({'status_code': 0});
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.configure(baseUrl: 'http://127.0.0.1:8080');
+      api.pageBridgeEnabledOverride = true;
+      api.setUserCookie(
+        'ttwid=t1; sessionid=user-sid; sessionid_ss=user-ss; '
+        'sid_guard=user-guard; uid_tt=user-uid; '
+        'passport_csrf_token=user-csrf',
+      );
+      final persisted = <String>[];
+      api.onUserCookieChanged = persisted.add;
+
+      await api.likePost('p1', true);
+
+      expect(api.sessionCookieMap()['sessionid'], 'user-sid');
+      expect(api.sessionCookieMap()['sessionid_ss'], 'user-ss');
+      expect(api.sessionCookieMap()['sid_guard'], 'user-guard');
+      expect(api.sessionCookieMap()['uid_tt'], 'user-uid');
+      expect(api.sessionCookieMap()['passport_csrf_token'], 'user-csrf');
+      // 非会话类的续期 Cookie 仍然吸收。
+      expect(api.sessionCookieMap()['msToken'], 'renewed-ms');
+      expect(api.userCookie, contains('sessionid=user-sid'));
+      expect(persisted.last, contains('sessionid=user-sid'));
+      expect(persisted.last, isNot(contains('other-sid')));
+    });
+
+    test('仅带 sessionid_ss 登录时不会从页面桥镜像引入浏览器 sessionid', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/__douyin/page/fetch') {
+          return _bridgeReply(
+            {'ok': true, 'http': 200, 'code': 0, 'text': '{"status_code":0}'},
+            cookies: {
+              'sessionid': 'browser-sid',
+              'sessionid_ss': 'user-ss',
+              'sid_guard': 'browser-guard',
+            },
+          );
+        }
+        return _json({'status_code': 0});
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.configure(baseUrl: 'http://127.0.0.1:8080');
+      api.pageBridgeEnabledOverride = true;
+      api.setUserCookie('ttwid=t1; sessionid_ss=user-ss');
+
+      await api.likePost('p1', true);
+
+      expect(api.sessionCookieMap().containsKey('sessionid'), isFalse);
+      expect(api.sessionCookieMap()['sessionid_ss'], 'user-ss');
+      expect(api.sessionCookieMap()['sid_guard'], isNot('browser-guard'));
+      expect(api.hasUserCookie, isTrue);
+    });
+
     test('关注经页面桥发往主域 followEndpoint，发评论带 CSRF 降档标记且不重试', () async {
       final bridgeBodies = <Map<String, dynamic>>[];
       final client = MockClient((request) async {
