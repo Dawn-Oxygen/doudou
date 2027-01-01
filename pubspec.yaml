@@ -1,5 +1,5 @@
 name: doudou
-description: "A new Flutter project."
+description: "抖抖（Doudou）—— Material Design 3 风格的抖音第三方只读客户端，基于 Flutter。"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
