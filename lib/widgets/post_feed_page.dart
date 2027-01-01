@@ -925,6 +925,8 @@ class _PostActions extends StatelessWidget {
         context,
         result.openedExternally
             ? '已在浏览器打开视频地址，可自行保存'
+            : result.savedToGallery
+            ? '已保存到系统相册「抖抖」'
             : '已保存到 ${result.location}',
       );
     } catch (error) {
@@ -973,6 +975,7 @@ class _PostActions extends StatelessWidget {
     );
 
     var count = 0;
+    var gallerySaved = 0;
     try {
       for (var i = 0; i < images.length; i++) {
         final url = app.api.playbackUrl(images[i], viaProxy: false);
@@ -987,7 +990,7 @@ class _PostActions extends StatelessWidget {
             ).hasMatch(ext)
             ? ext
             : '.jpg';
-        await downloadMedia(
+        final result = await downloadMedia(
           url: url,
           fileName: 'doudou_${post.id}_${i + 1}$suffix',
           headers: const {
@@ -995,12 +998,18 @@ class _PostActions extends StatelessWidget {
             'Referer': 'https://www.douyin.com/',
           },
         );
+        if (result.savedToGallery) gallerySaved++;
         count++;
         saved.value = count;
       }
       if (navigator.canPop()) navigator.pop();
       if (!context.mounted) return;
-      showAppSnackBar(context, '已保存 $count 张图片到「抖抖」目录');
+      showAppSnackBar(
+        context,
+        gallerySaved == count
+            ? '已保存 $count 张图片到系统相册「抖抖」'
+            : '已保存 $count 张图片到「抖抖」目录',
+      );
     } catch (error) {
       if (navigator.canPop()) navigator.pop();
       if (!context.mounted) return;

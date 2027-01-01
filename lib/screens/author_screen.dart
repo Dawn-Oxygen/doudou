@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
+import '../services/gallery_saver.dart';
 import '../services/post_media_saver.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -314,7 +315,11 @@ class _AuthorScreenState extends State<AuthorScreen> {
     if (!context.mounted) return;
     showAppSnackBar(
       context,
-      failed == 0 ? '已保存 $saved 条作品到「抖抖」目录' : '已保存 $saved 条，$failed 条保存失败',
+      failed == 0
+          ? gallerySaveSupported
+                ? '已保存 $saved 条作品到系统相册「抖抖」'
+                : '已保存 $saved 条作品到「抖抖」目录'
+          : '已保存 $saved 条，$failed 条保存失败',
     );
   }
 

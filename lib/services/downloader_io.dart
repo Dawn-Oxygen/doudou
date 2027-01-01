@@ -4,6 +4,11 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'download_result.dart';
+import 'gallery_saver.dart';
+
+/// 测试可替换的相册写入钩子，签名与 [saveToGallery] 一致。
+typedef GallerySaveHook =
+    Future<bool> Function(String filePath, {required bool isVideo});
 
 /// 把视频流式写入本地目录，返回最终文件路径。
 ///
@@ -15,6 +20,7 @@ Future<DownloadResult> downloadMedia({
   Map<String, String> headers = const {},
   void Function(double progress)? onProgress,
   Future<Directory> Function()? resolveDirectory,
+  GallerySaveHook? saveToGalleryHook,
 }) async {
   final uri = Uri.tryParse(url);
   if (uri == null) throw const FormatException('视频地址无效');
@@ -52,8 +58,32 @@ Future<DownloadResult> downloadMedia({
     }
     if (await target.exists()) await target.delete();
     await part.rename(target.path);
+
+    // Android / iOS：顺手写进系统相册；成功后清理落盘的源文件。
+    var savedToGallery = false;
+    final kind = galleryMediaType(fileName);
+    if (kind != null) {
+      final saver = saveToGalleryHook ?? saveToGallery;
+      try {
+        savedToGallery = await saver(
+          target.path,
+          isVideo: kind == GalleryMediaType.video,
+        );
+      } catch (_) {
+        savedToGallery = false;
+      }
+    }
+    if (savedToGallery) {
+      try {
+        await target.delete();
+      } catch (_) {}
+    }
+
     onProgress?.call(1);
-    return DownloadResult(location: target.path);
+    return DownloadResult(
+      location: target.path,
+      savedToGallery: savedToGallery,
+    );
   } finally {
     client.close();
   }
