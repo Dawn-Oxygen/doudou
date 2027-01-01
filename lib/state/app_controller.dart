@@ -16,6 +16,7 @@ import '../services/cover_color.dart';
 import '../services/douyin_im_api.dart';
 import '../services/douyin_live_api.dart';
 import '../services/douyin_web_api.dart';
+import '../services/mobile_page_bridge.dart';
 import '../services/video_orientation.dart';
 
 class AppController extends ChangeNotifier {
@@ -798,6 +799,57 @@ class AppController extends ChangeNotifier {
         .map((entry) => '${entry.key}=${entry.value}')
         .join('; ');
     return loginWithCookie(raw);
+  }
+
+  DouyinMobilePageBridge? _inAppBridge;
+  DouyinMobilePageBridge? get inAppPageBridge {
+    final bridge = api.mobilePageBridge;
+    if (bridge != null && !identical(_inAppBridge, bridge)) {
+      _inAppBridge = bridge;
+      bridge.onCookiesExported = _adoptInAppWebCookies;
+    }
+    return bridge;
+  }
+
+  /// 把内置抖音 WebView 弹窗里完成登录后的 Cookie 持久化为 App 的登录会话。
+  void _adoptInAppWebCookies(Map<String, String> cookies) {
+    final session =
+        (cookies['sessionid'] ?? '').isNotEmpty ||
+        (cookies['sessionid_ss'] ?? '').isNotEmpty;
+    if (!session) return;
+    final incomingSid = cookies['sessionid'] ?? cookies['sessionid_ss'] ?? '';
+    final currentSid =
+        api.sessionCookieMap()['sessionid'] ??
+        api.sessionCookieMap()['sessionid_ss'] ??
+        '';
+    if (hasCookie && incomingSid == currentSid) return;
+    final raw = cookies.entries
+        .where((entry) => entry.key.isNotEmpty && entry.value.isNotEmpty)
+        .map((entry) => '${entry.key}=${entry.value}')
+        .join('; ');
+    try {
+      api.setUserCookie(raw);
+      _userCookie = api.userCookie;
+      unawaited(_preferences?.setString('douyin_cookie', _userCookie));
+      final ticketState = api.exportTicketGuardState();
+      if (ticketState.isNotEmpty) {
+        unawaited(_preferences?.setString('douyin_ticket_guard', ticketState));
+      } else {
+        unawaited(_preferences?.remove('douyin_ticket_guard'));
+      }
+      _connectionLabel = _readyLabel;
+      _clearConfirmedInteractions();
+      _resetFollowingFeed();
+      notifyListeners();
+    } on DouyinApiException {
+      // Cookie 无效时忽略，不把当前登录态改坏。
+    }
+  }
+
+  Future<bool> openInAppWebLogin() async {
+    final bridge = inAppPageBridge;
+    if (bridge == null || !bridge.isSupported) return false;
+    return bridge.presentPage(cookies: api.sessionCookieMap());
   }
 
   Future<void> logout() async {

@@ -1,0 +1,248 @@
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:doudou/services/douyin_signature.dart';
+import 'package:doudou/services/douyin_web_api.dart';
+import 'package:doudou/services/douyin_webview_bridge.dart';
+import 'package:doudou/services/mobile_page_bridge.dart';
+import 'package:doudou/state/app_controller.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeMobileBridge implements DouyinMobilePageBridge {
+  final Queue<Map<String, dynamic>> replies = Queue();
+  final List<Map<String, dynamic>> sent = [];
+  bool presentResult = true;
+  int presentCalls = 0;
+  bool disposed = false;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  final ValueNotifier<bool> hostInModal = ValueNotifier(false);
+
+  @override
+  void Function(Map<String, String> cookies)? onCookiesExported;
+
+  @override
+  Future<Map<String, dynamic>> send({
+    required String url,
+    required String method,
+    required bool write,
+    String body = '',
+    bool csrfDowngrade = false,
+    String? verifyUrl,
+    Map<String, String> cookies = const {},
+  }) async {
+    sent.add({'url': url, 'method': method, 'body': body, 'cookies': cookies});
+    if (replies.isEmpty) {
+      return {
+        'http': 200,
+        'code': 0,
+        'text': jsonEncode({'status_code': 0}),
+      };
+    }
+    return replies.removeFirst();
+  }
+
+  @override
+  Future<bool> presentPage({
+    String url = 'https://www.douyin.com/user/self',
+    Map<String, String>? cookies,
+    String title = '抖音网页登录 / 验证',
+  }) async {
+    presentCalls++;
+    return presentResult;
+  }
+
+  @override
+  Widget buildWebViewWidget() => const SizedBox.shrink();
+
+  @override
+  void dispose() {
+    disposed = true;
+    hostInModal.dispose();
+  }
+}
+
+Map<String, dynamic> _pageJson(Object body) {
+  return {'http': 200, 'code': 0, 'text': jsonEncode(body)};
+}
+
+http.Response _jsonResponse(Object body) => http.Response.bytes(
+  utf8.encode(jsonEncode(body)),
+  200,
+  headers: {'content-type': 'application/json'},
+);
+
+DouyinWebApi _apiWithDirectGuard(MockClient client) {
+  return DouyinWebApi(
+    client: client,
+    signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('内置 WebView 页面桥执行点赞，不发出直连写请求', () async {
+    var directWrites = 0;
+    final api = _apiWithDirectGuard(
+      MockClient((request) async {
+        if (request.url.path == '/aweme/v1/web/commit/item/digg/') {
+          directWrites++;
+        }
+        if (request.url.path == '/webid' ||
+            request.url.host == 'mcs.zijieapi.com') {
+          return _jsonResponse({'e': 0, 'web_id': 'w1'});
+        }
+        return _jsonResponse({'status_code': 0});
+      }),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge();
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await api.likePost('7372484719360687401', true);
+
+    expect(directWrites, 0);
+    expect(bridge.sent, hasLength(1));
+    final target = Uri.parse('${bridge.sent.single['url']}');
+    expect(target.host, 'www-hj.douyin.com');
+    expect(target.path, '/aweme/v1/web/commit/item/digg/');
+    expect(Uri.splitQueryString('${bridge.sent.single['body']}'), {
+      'aweme_id': '7372484719360687401',
+      'item_type': '0',
+      'type': '1',
+    });
+    expect((bridge.sent.single['cookies'] as Map)['sessionid'], 'user-session');
+    expect(api.hasUserCookie, isTrue);
+  });
+
+  test('内置网页遇到滑块先让用户验证再重试一次', () async {
+    final api = DouyinWebApi(
+      client: MockClient((request) async => _jsonResponse({'web_id': 'w'})),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge()
+      ..replies.add({'verify': true, 'http': 200})
+      ..replies.add(_pageJson({'status_code': 0}));
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await api.likePost('p1', true);
+    expect(bridge.presentCalls, 1);
+    expect(bridge.sent, hasLength(2));
+    expect(api.hasUserCookie, isTrue);
+  });
+
+  test('用户未完成滑块时不进入写冷却，可立即重试', () async {
+    final api = DouyinWebApi(
+      client: MockClient((request) async => _jsonResponse({'web_id': 'w'})),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge()
+      ..replies.add({'verify': true, 'http': 200})
+      ..replies.add(_pageJson({'status_code': 0}))
+      ..presentResult = false;
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await expectLater(
+      api.likePost('p1', true),
+      throwsA(
+        isA<DouyinApiException>().having(
+          (error) => error.code,
+          'code',
+          'VERIFY_CHECK',
+        ),
+      ),
+    );
+    expect(api.writeCooldownUntil, isNull);
+
+    bridge.presentResult = true;
+    await api.likePost('p1', true);
+    expect(bridge.presentCalls, 1, reason: '第二次没有弹验证直接成功');
+  });
+
+  test('内置网页 status 8 给出内置登录指引且不丢 Cookie', () async {
+    final api = DouyinWebApi(
+      client: MockClient((request) async => _jsonResponse({'web_id': 'w'})),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge()
+      ..replies.add({'http': 200, 'code': 8, 'text': '{"status_code":8}'});
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await expectLater(
+      api.likePost('p1', true),
+      throwsA(
+        isA<DouyinApiException>()
+            .having((e) => e.code, 'code', 'LOGIN_REQUIRED')
+            .having((e) => e.message, 'message', contains('抖音网页登录与验证')),
+      ),
+    );
+    expect(api.hasUserCookie, isTrue);
+    expect(api.sessionCookieMap()['sessionid'], 'user-session');
+  });
+
+  test('AppController 在内置网页登录后同步并保存新的会话', () async {
+    final client = MockClient(
+      (request) async => _jsonResponse({'web_id': 'w'}),
+    );
+    final api = _apiWithDirectGuard(client);
+    final bridge = _FakeMobileBridge();
+    api.mobilePageBridge = bridge;
+    final controller = AppController(api: api);
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    expect(controller.inAppPageBridge, same(bridge));
+    bridge.onCookiesExported?.call({
+      'sessionid': 'webview-session-new',
+      'ttwid': 'web-ttwid',
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(controller.hasCookie, isTrue);
+    expect(controller.api.hasUserCookie, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getString('douyin_cookie'),
+      contains('sessionid=webview-session-new'),
+    );
+
+    final completed = await controller.openInAppWebLogin();
+    expect(completed, isTrue);
+    expect(bridge.presentCalls, 1);
+  });
+
+  test('JS 任务脚本正确转义参数且通道消息可解析', () {
+    final script = buildInAppPageTaskJs(
+      requestId: 7,
+      targetUrl: 'https://www-hj.douyin.com/path?a=1&b="x"',
+      method: 'POST',
+      body: 'aweme_id=123&text="hello"',
+      csrfDowngrade: true,
+    );
+    expect(script, contains('window["DoudouPageBridge"]'));
+    expect(script, contains('csrfDowngrade'));
+    expect(script, contains('credentials'));
+
+    final parsed = decodeChannelMessage(
+      '{"id":7,"data":{"http":200,"code":0}}',
+    );
+    expect(parsed['id'], 7);
+    expect((parsed['data'] as Map)['http'], 200);
+  });
+}

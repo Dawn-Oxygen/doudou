@@ -27,7 +27,7 @@ enum SettingsCategory {
   ),
   layout('内容与布局', '启动页、网格密度、作品作者与时间', Icons.grid_view_outlined),
   records('记录与隐私', '观看历史、搜索历史、恢复默认设置', Icons.history_rounded),
-  account('账号与登录', '扫码登录、Cookie 登录、退出登录', Icons.account_circle_outlined),
+  account('账号与登录', '扫码登录、Cookie 登录、抖音网页登录、退出登录', Icons.account_circle_outlined),
   network('接口设置', '接口地址、连接测试、代理与签名说明', Icons.cloud_outlined),
   maintenance(
     '清理与维护',
@@ -535,6 +535,7 @@ class _SettingsDetailState extends State<_SettingsDetail> {
   String? _baseUrlSuccess;
   String? _cookieError;
   String? _cookieSuccess;
+  bool _webviewBusy = false;
 
   @override
   void didChangeDependencies() {
@@ -586,6 +587,27 @@ class _SettingsDetailState extends State<_SettingsDetail> {
       if (mounted) setState(() => _cookieError = error.message);
     } catch (_) {
       if (mounted) setState(() => _cookieError = 'Cookie 验证失败，请检查内容与网络');
+    }
+  }
+
+  Future<void> _openWebViewLogin() async {
+    setState(() {
+      _webviewBusy = true;
+      _cookieError = null;
+      _cookieSuccess = null;
+    });
+    try {
+      final completed = await AppScope.of(context).openInAppWebLogin();
+      if (!mounted) return;
+      setState(() {
+        _cookieSuccess = completed
+            ? '已返回；若内置网页已完成登录，新的抖音网页会话已同步保存'
+            : '已关闭内置抖音网页窗口';
+      });
+    } catch (error) {
+      if (mounted) setState(() => _cookieError = '打开内置抖音网页失败：$error');
+    } finally {
+      if (mounted) setState(() => _webviewBusy = false);
     }
   }
 
@@ -1057,6 +1079,21 @@ class _SettingsDetailState extends State<_SettingsDetail> {
               )
             : null,
       ),
+      if (controller.inAppPageBridge != null)
+        _SettingActionItem(
+          key: const ValueKey('settings_webview_login'),
+          icon: Icons.public_rounded,
+          title: _webviewBusy ? '正在打开抖音网页…' : '抖音网页登录与验证',
+          subtitle: 'App 内点赞、收藏、评论通过内置抖音网页签名；登录或滑块验证可在此完成。',
+          onTap: _webviewBusy ? null : _openWebViewLogin,
+          trailing: _webviewBusy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : null,
+        ),
       if (controller.hasCookie)
         _SettingActionItem(
           key: const ValueKey('settings_logout'),

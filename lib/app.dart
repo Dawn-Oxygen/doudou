@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -33,17 +35,49 @@ class DoudouApp extends StatelessWidget {
           theme: AppTheme.light(seedColor: controller.themeSeedColor),
           darkTheme: AppTheme.dark(seedColor: controller.themeSeedColor),
           themeMode: controller.themeMode,
+          navigatorKey: appNavigatorKey,
           navigatorObservers: [appRouteObserver],
           scrollBehavior: const _DesktopDragScrollBehavior(),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: _PreferenceTextScaler(
-                MediaQuery.textScalerOf(context),
-                controller.preferences.textScale,
+          builder: (context, child) {
+            final content = MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: _PreferenceTextScaler(
+                  MediaQuery.textScalerOf(context),
+                  controller.preferences.textScale,
+                ),
               ),
-            ),
-            child: child!,
-          ),
+              child: child ?? const SizedBox.shrink(),
+            );
+            final bridge = controller.inAppPageBridge;
+            if (bridge == null || !bridge.isSupported) return content;
+            return ListenableBuilder(
+              listenable: bridge.hostInModal,
+              builder: (context, _) => Stack(
+                children: [
+                  // 常驻挂在窗口里避免 WebView 定时器休眠，尺寸非零且几乎透明；
+                  // 弹窗展示登录/验证时临时从背景层撤下。
+                  if (!bridge.hostInModal.value)
+                    Positioned(
+                      left: 0,
+                      bottom: 0,
+                      width: defaultTargetPlatform == TargetPlatform.iOS
+                          ? 1280
+                          : 360,
+                      height: defaultTargetPlatform == TargetPlatform.iOS
+                          ? 800
+                          : 640,
+                      child: IgnorePointer(
+                        child: Opacity(
+                          opacity: 0.01,
+                          child: bridge.buildWebViewWidget(),
+                        ),
+                      ),
+                    ),
+                  content,
+                ],
+              ),
+            );
+          },
           home: const DoudouHomeShell(),
         ),
       ),

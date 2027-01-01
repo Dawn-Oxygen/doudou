@@ -14,6 +14,7 @@ import '../models/trending_board.dart';
 import '../models/video_post.dart';
 import 'douyin_signature.dart';
 import 'douyin_ticket_guard.dart';
+import 'mobile_page_bridge.dart';
 
 class DouyinApiException implements Exception {
   const DouyinApiException(this.code, this.message, {this.retryAfter});
@@ -204,6 +205,23 @@ class DouyinWebApi {
 
   /// 写接口普通抖动重试间隔（对齐 MyDouyin 默认 1 秒，不 rapid-fire）。
   Duration writeRetryDelay = const Duration(seconds: 1);
+
+  /// App 内置 WebView 页面桥工厂，由移动端入口（main.dart）注册。
+  static DouyinMobilePageBridge Function()? mobileBridgeFactory;
+  DouyinMobilePageBridge? _mobilePageBridge;
+  DouyinMobilePageBridge? _injectedMobilePageBridge;
+
+  /// 移动端隐藏 WebView 桥；Web 端或未注册工厂的平台为 null。
+  DouyinMobilePageBridge? get mobilePageBridge {
+    if (_injectedMobilePageBridge != null) return _injectedMobilePageBridge;
+    return _mobilePageBridge ??= mobileBridgeFactory?.call();
+  }
+
+  /// 测试可直接注入假页面桥。
+  set mobilePageBridge(DouyinMobilePageBridge? bridge) {
+    _injectedMobilePageBridge = bridge;
+    if (bridge == null) _mobilePageBridge = null;
+  }
 
   /// 是否允许在没有页面签名环境时直连写接口。
   ///
@@ -2380,15 +2398,18 @@ class DouyinWebApi {
       // 所有写请求串行化（MyDouyin writeGate），避免并发写互踩会话风控计数。
       return _serializedWrite(() async {
         _throwIfWriteCoolingDown();
-        if (!pageBridgeAvailable && !allowUnsafeDirectWrites) {
+        final mobileBridge = mobilePageBridge;
+        if (!pageBridgeAvailable &&
+            mobileBridge == null &&
+            !allowUnsafeDirectWrites) {
           // 没有页面桥时直连带会话 Cookie 写会被抖音判定未登录并登出整个会话。
           throw const DouyinApiException(
             'WRITE_UNAVAILABLE',
-            '当前平台没有可用的抖音页面签名环境；为避免账号被登出，点赞、收藏、关注、评论等写操作已停用，请使用 Web 版（本机浏览器签名）或在抖音客户端内操作',
+            '当前平台没有可用的抖音页面签名环境；为避免账号被登出，点赞、收藏、关注、评论等写操作已取消',
           );
         }
         await _ensureSession();
-        if (pageBridgeAvailable) {
+        if (pageBridgeAvailable || mobileBridge != null) {
           try {
             return await _writeViaPage(
               path,
@@ -2567,15 +2588,28 @@ class DouyinWebApi {
         referer ?? 'https://www.douyin.com/search/${Uri.encodeComponent('抖音')}';
     final maxTries = retry ? 3 : 1;
 
+    var verificationShown = false;
+    final mobileBridge = mobilePageBridge;
     for (var count = 1; ; count++) {
-      final reply = await _sendPageRequest(
-        url: targetUrl,
-        method: 'POST',
-        body: body,
-        write: true,
-        csrfDowngrade: !useWriteDomain && path.contains('/comment/'),
-        verifyUrl: verifyUrl,
-      );
+      final csrfDowngrade = !useWriteDomain && path.contains('/comment/');
+      final reply = mobileBridge != null
+          ? await mobileBridge.send(
+              url: targetUrl,
+              method: 'POST',
+              body: body,
+              write: true,
+              csrfDowngrade: csrfDowngrade,
+              verifyUrl: verifyUrl,
+              cookies: sessionCookieMap(),
+            )
+          : await _sendPageRequest(
+              url: targetUrl,
+              method: 'POST',
+              body: body,
+              write: true,
+              csrfDowngrade: csrfDowngrade,
+              verifyUrl: verifyUrl,
+            );
       if (reply['notReady'] == true) {
         // 未带齐官方安全头宁可不发（MyDouyin notSignedJS），防止会话被登出。
         throw const DouyinApiException(
@@ -2591,19 +2625,37 @@ class DouyinWebApi {
       if (reply['verify'] == true ||
           bdturing.isNotEmpty ||
           _isPassportVerify(passport)) {
-        _markWriteCooldown(45);
-        throw const DouyinApiException(
+        if (mobileBridge != null && !verificationShown) {
+          verificationShown = true;
+          final done = await mobileBridge.presentPage(
+            url: verifyUrl,
+            cookies: sessionCookieMap(),
+            title: '抖音安全验证',
+          );
+          if (done) {
+            // 用户在内置网页完成滑块后重新计数重试一次。
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            count = 0;
+            continue;
+          }
+        }
+        if (mobileBridge == null) _markWriteCooldown(45);
+        throw DouyinApiException(
           'VERIFY_CHECK',
-          '操作被抖音风控拦截：请在已置前的抖音窗口完成人机/身份验证后重试',
-          retryAfter: 45,
+          mobileBridge != null
+              ? '操作被抖音风控拦截：请在弹出的抖音网页里完成滑块验证并点「完成」后重试'
+              : '操作被抖音风控拦截：请在已置前的抖音窗口完成人机/身份验证后重试',
+          retryAfter: mobileBridge != null ? null : 45,
         );
       }
       if (code == 8) {
         // MyDouyin writeReply.outcome：status 8 直接 ErrNeedLogin，不重试、不重建会话。
-        throw const DouyinApiException(
+        throw DouyinApiException(
           'LOGIN_REQUIRED',
-          '抖音提示本次操作未登录（status 8），操作未生效；请在抖音窗口确认登录状态',
-          retryAfter: 30,
+          mobileBridge != null
+              ? '内置抖音网页尚未登录或登录已过期（status 8），本次操作未生效；请到「设置 → 抖音网页登录与验证」在内置网页登录后再试'
+              : '抖音提示本次操作未登录（status 8），操作未生效；请在抖音窗口确认登录状态',
+          retryAfter: mobileBridge != null ? null : 30,
         );
       }
       if (httpStatus == 200 && code == 0) {
@@ -3398,7 +3450,11 @@ class DouyinWebApi {
     ).join();
   }
 
-  void close() => _client.close();
+  void close() {
+    _mobilePageBridge?.dispose();
+    _injectedMobilePageBridge?.dispose();
+    _client.close();
+  }
 }
 
 class _PageBridgeOffline implements Exception {

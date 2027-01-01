@@ -21,7 +21,8 @@
 - 点赞 / 收藏使用作品真实 `aweme_type` 与作品页 referer，提交中忽略连点，计数在写接口确认后更新
 - 个人页作品、喜欢、收藏、观看历史、收藏夹、关注与粉丝
 - 话题、音乐、热榜、作者主页等详情页
-- 登录支持扫码、Cookie 与「抖音窗口」（Web 预览服务下由本机 Edge / Chrome 页内官方签名）
+- 登录支持扫码、Cookie 与「抖音窗口」（Web 预览服务下由本机 Edge / Chrome 页内官方签名）；Android / iOS 端可在「设置 → 抖音网页登录与验证」内置 WebView 里登录或完成滑块验证
+- 点赞、收藏、评论等写操作统一由抖音官方网页脚本签名（Web 走本机浏览器桥，Android / iOS 走 App 内置隐藏 WebView）；无页面签名环境时拒绝裸 HTTP 写请求，避免抖音判定未登录并登出账号
 - Material Design 3 主题、动态取色、深色模式、字体缩放
 - 多平台独立构建，产物通过 GitHub Actions Artifacts 分发
 
