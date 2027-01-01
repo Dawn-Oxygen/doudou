@@ -13,9 +13,11 @@ import Photos
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    GallerySaver.register(
-      with: engineBridge.pluginRegistry.registrar(forPlugin: "GallerySaver")
-    )
+    if let galleryRegistrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "GallerySaver"
+    ) {
+      GallerySaver.register(with: galleryRegistrar)
+    }
   }
 }
 

@@ -11,6 +11,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
@@ -36,7 +37,7 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun handleSave(call: MethodChannel, result: MethodChannel.Result) {
+    private fun handleSave(call: MethodCall, result: MethodChannel.Result) {
         val path = call.argument<String>("path")
         val isVideo = call.argument<Boolean>("isVideo") ?: false
         if (path.isNullOrBlank()) {
