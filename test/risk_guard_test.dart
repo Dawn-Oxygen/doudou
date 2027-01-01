@@ -326,6 +326,52 @@ void main() {
       expect(persisted.last, isNot(contains('other-sid')));
     });
 
+    test('页面桥镜像里的设备指纹不得覆盖当前登录 Cookie（点赞不漂移会话）', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/__douyin/page/fetch') {
+          return _bridgeReply(
+            {'ok': true, 'http': 200, 'code': 0, 'text': '{"status_code":0}'},
+            cookies: {
+              'sessionid': 's1',
+              'sid_guard': 'bridge-guard',
+              'odin_tt': 'bridge-odin',
+              'ttwid': 'bridge-ttwid',
+              'UIFID': 'bridge-uifid',
+              's_v_web_id': 'verify_bridge',
+              'webid': 'bridge-webid',
+              'msToken': 'renewed-ms',
+            },
+          );
+        }
+        return _json({'status_code': 0});
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.configure(baseUrl: 'http://127.0.0.1:8080');
+      api.pageBridgeEnabledOverride = true;
+      api.setUserCookie(
+        'ttwid=user-ttwid; sessionid=s1; odin_tt=user-odin; '
+        's_v_web_id=verify_user; UIFID=user-uifid; webid=user-webid',
+      );
+      final persisted = <String>[];
+      api.onUserCookieChanged = persisted.add;
+
+      await api.likePost('p1', true);
+
+      final map = api.sessionCookieMap();
+      expect(map['ttwid'], 'user-ttwid', reason: '桥浏览器的 ttwid 不得覆盖');
+      expect(map['odin_tt'], 'user-odin', reason: '桥浏览器的设备指纹不得覆盖');
+      expect(map['s_v_web_id'], 'verify_user');
+      expect(api.verifyFp, 'verify_user', reason: 'verifyFp 与会话保持一致');
+      expect(map['UIFID'], 'user-uifid');
+      expect(map['webid'], 'user-webid');
+      expect(map['msToken'], 'renewed-ms', reason: '会话级 msToken 续期仍吸收');
+      expect(map['sid_guard'], 'bridge-guard', reason: '同会话的官方续期仍吸收');
+      expect(persisted.last, isNot(contains('bridge-odin')));
+      expect(persisted.last, isNot(contains('bridge-ttwid')));
+      expect(api.hasUserCookie, isTrue);
+    });
+
     test('仅带 sessionid_ss 登录时不会从页面桥镜像引入浏览器 sessionid', () async {
       final client = MockClient((request) async {
         if (request.url.path == '/__douyin/page/fetch') {

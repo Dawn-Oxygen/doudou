@@ -1508,8 +1508,8 @@ void main() {
       expect(body['roomId'], '7000000000000000001');
       expect(body['content'], '主播好');
       expect((body['cookies'] as Map)['sessionid'], 'user-session');
-      // 桥回写的 Cookie 会被吸收。
-      expect(api.sessionCookieMap()['ttwid'], 'refreshed');
+      // 桥回写的 Cookie 只吸收会话续期；设备指纹（ttwid）不吸收，登录 Cookie 不漂移。
+      expect(api.sessionCookieMap()['ttwid'], 'user-ttwid');
     });
 
     test('校验登录、字数与直播间信息', () async {

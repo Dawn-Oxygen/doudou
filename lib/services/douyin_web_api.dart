@@ -3026,6 +3026,24 @@ class DouyinWebApi {
     'passport_csrf_token_default',
   };
 
+  /// 页面桥镜像里允许吸收的键：会话键的官方续期 + 会话级 msToken。
+  ///
+  /// 镜像来自桥浏览器（另一台设备），里面的设备指纹（odin_tt / ttwid /
+  /// UIFID / s_v_web_id / webid 等）若被吸收进本机登录 Cookie，会把会话
+  /// 漂移成「A 账号会话 + B 设备指纹」的混合态，服务端风控直接踢下线
+  /// （实测表现为点赞一次就退登），因此一律不吸收。
+  static const _mirrorAbsorbableKeys = <String>{
+    'sessionid',
+    'sessionid_ss',
+    'sid_tt',
+    'sid_guard',
+    'uid_tt',
+    'uid_tt_ss',
+    'passport_csrf_token',
+    'passport_csrf_token_default',
+    'msToken',
+  };
+
   void _absorbResponseCookies(
     http.Response response, {
     bool fromPageBridge = false,
@@ -3067,6 +3085,8 @@ class DouyinWebApi {
           if ((_userCookies[key] ?? '').isEmpty) updates.remove(key);
         }
       }
+      // 设备指纹与会话键之外的镜像内容同样不吸收，登录 Cookie 不随点赞漂移。
+      updates.removeWhere((key, _) => !_mirrorAbsorbableKeys.contains(key));
       if (updates.isEmpty) return;
     }
 
