@@ -86,7 +86,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(NavigationBar), findsNothing);
-      expect(find.byIcon(Icons.tune_rounded), findsNothing);
+      expect(find.byKey(const ValueKey('home_layout_toggle')), findsNothing);
       expect(find.byTooltip('退出沉浸模式'), findsOneWidget);
 
       await tester.tap(find.byTooltip('退出沉浸模式'));
@@ -250,7 +250,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(NavigationBar), findsNothing);
-      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_layout_toggle')), findsOneWidget);
 
       tester.view.physicalSize = const Size(412, 915);
       await tester.pumpAndSettle();
@@ -280,14 +280,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.videoLandscape, isTrue);
       expect(find.byType(NavigationBar), findsNothing);
-      expect(find.byIcon(Icons.tune_rounded), findsNothing);
+      expect(find.byKey(const ValueKey('home_layout_toggle')), findsNothing);
       expect(find.byTooltip('退出横屏全屏'), findsOneWidget);
 
       await tester.tap(find.byTooltip('退出横屏全屏'));
       await tester.pumpAndSettle();
       expect(controller.videoLandscape, isFalse);
       expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_layout_toggle')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

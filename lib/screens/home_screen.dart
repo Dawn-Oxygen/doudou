@@ -598,12 +598,6 @@ class _HomeScreenState extends State<HomeScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 actionButton(
-                  onPressed: () => showSettingsScreen(context),
-                  tooltip: '接口设置',
-                  icon: Icons.tune_rounded,
-                ),
-                const SizedBox(width: 2),
-                actionButton(
                   key: const ValueKey('home_layout_toggle'),
                   onPressed: () => controller.updatePreferences(
                     controller.preferences.copyWith(

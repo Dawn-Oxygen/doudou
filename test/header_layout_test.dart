@@ -8,7 +8,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('顶栏按钮分布在两侧，分段按钮居中', (tester) async {
+  testWidgets('顶栏左侧为布局切换，搜索在右，分段按钮居中', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final controller = AppController(
       api: DouyinWebApi(
@@ -26,13 +26,16 @@ void main() {
     await tester.pump();
 
     final screenWidth = tester.getSize(find.byType(HomeScreen)).width;
-    final settings = tester.getCenter(find.byIcon(Icons.tune_rounded));
+    final toggle = tester.getCenter(
+      find.byKey(const ValueKey('home_layout_toggle')),
+    );
     final search = tester.getCenter(find.byIcon(Icons.search_rounded));
     final segments = tester.getRect(find.byType(SegmentedButton<bool>));
 
-    expect(settings.dx, lessThan(80));
+    expect(toggle.dx, lessThan(80));
     expect(search.dx, greaterThan(screenWidth - 80));
     expect(segments.center.dx, closeTo(screenWidth / 2, 1));
+    expect(find.byIcon(Icons.tune_rounded), findsNothing);
   });
 
   testWidgets('双击「推荐」重新拉取推荐流', (tester) async {
@@ -98,12 +101,11 @@ void main() {
     );
     await tester.pump();
 
-    final settings = tester.getRect(find.byIcon(Icons.tune_rounded));
     final toggle = tester.getRect(find.byIcon(Icons.grid_view_rounded));
     final segments = tester.getRect(find.byType(SegmentedButton<bool>));
     final live = tester.getRect(find.byIcon(Icons.live_tv_rounded));
     final search = tester.getRect(find.byIcon(Icons.search_rounded));
-    expect(toggle.left, greaterThanOrEqualTo(settings.right));
+    expect(toggle.left, greaterThanOrEqualTo(0));
     expect(segments.left, greaterThanOrEqualTo(toggle.right));
     expect(segments.right, lessThanOrEqualTo(live.left));
     expect(search.right, lessThanOrEqualTo(320));
