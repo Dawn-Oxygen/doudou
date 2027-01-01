@@ -45,6 +45,8 @@ DouyinWebApi _api(http.Client client) {
     signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
   );
   api.writeRetryDelay = Duration.zero;
+  // 现有用例覆盖直连写实现细节；生产默认禁用由 risk_guard_test 单独断言。
+  api.allowUnsafeDirectWrites = true;
   return api;
 }
 

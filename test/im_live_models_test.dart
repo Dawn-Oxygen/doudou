@@ -449,5 +449,41 @@ void main() {
       });
       expect(nested.awemeId, 'aweme-nested');
     });
+
+    test('@我 通知从 at 块的 schema_url / aweme 字段解析作品 ID', () {
+      final fromSchema = DouyinNotice.fromJson({
+        'nid_str': 'n3',
+        'type': 45,
+        'at': {
+          'user_info': {'uid': '1', 'nickname': '乐柚'},
+          'content': '@我 来看这个',
+          'schema_url': 'aweme://aweme/detail/7372484719360687401?cid=7380000000000000001',
+        },
+      });
+      expect(fromSchema.opensComments, isTrue);
+      expect(fromSchema.awemeId, '7372484719360687401');
+
+      final fromAweme = DouyinNotice.fromJson({
+        'nid_str': 'n4',
+        'type': 45,
+        'at': {
+          'user_info': {'uid': '1', 'nickname': '乐柚'},
+          'content': '@我',
+          'aweme': {'aweme_id': '7372484719360687402'},
+        },
+      });
+      expect(fromAweme.awemeId, '7372484719360687402');
+
+      final fromWebUrl = DouyinNotice.fromJson({
+        'nid_str': 'n5',
+        'type': 45,
+        'at': {
+          'user_info': {'uid': '1', 'nickname': '乐柚'},
+          'content': '@我',
+          'work_url': 'https://www.douyin.com/video/7372484719360687403',
+        },
+      });
+      expect(fromWebUrl.awemeId, '7372484719360687403');
+    });
   });
 }

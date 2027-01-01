@@ -32,6 +32,8 @@ DouyinWebApi _api(http.Client client) {
     signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
   );
   api.writeRetryDelay = Duration.zero;
+  // 多数用例覆盖直连写策略本身；生产默认禁用的断言单独用未开启的实例验证。
+  api.allowUnsafeDirectWrites = true;
   return api;
 }
 
@@ -531,18 +533,13 @@ void main() {
       expect(bridgeCalls, 1);
     });
 
-    test('页面桥不可达时才回退直连写，且直连仍不带假 dtrait/票据头', () async {
+    test('页面桥不可达时取消写操作，绝不降级成直连写以免登出账号', () async {
       var directWrites = 0;
-      Map<String, String> lastHeaders = const {};
       final client = MockClient((request) async {
         if (request.url.path == '/__douyin/page/fetch') {
           return http.Response('{"ok":false}', 503);
         }
-        if (request.url.path == '/aweme/v1/web/commit/item/digg/') {
-          directWrites += 1;
-          lastHeaders = request.headers;
-          return _json({'status_code': 0});
-        }
+        if (request.url.path.contains('/commit/')) directWrites += 1;
         if (request.url.path == '/webid') return _json({'e': 0, 'web_id': 'w'});
         return http.Response('', 200);
       });
@@ -552,11 +549,72 @@ void main() {
       api.pageBridgeEnabledOverride = true;
       api.setUserCookie('ttwid=t1; sessionid=s1');
 
-      await api.likePost('p1', true);
-      expect(directWrites, 1);
-      expect(lastHeaders['x-tt-session-dtrait'], isNull);
-      expect(lastHeaders['bd-ticket-guard-client-data'], isNull);
-      expect(lastHeaders['x-secsdk-csrf-token'], isNotNull);
+      await expectLater(
+        api.likePost('p1', true),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.code,
+            'code',
+            'WRITE_UNAVAILABLE',
+          ),
+        ),
+      );
+      expect(directWrites, 0);
+      expect(api.hasUserCookie, isTrue);
+    });
+
+    test('没有页面桥的平台上默认禁止写操作且不发网络请求', () async {
+      var anyWrite = 0;
+      final client = MockClient((request) async {
+        if (request.method == 'POST' || request.method == 'HEAD') anyWrite += 1;
+        if (request.url.path == '/webid') return _json({'e': 0, 'web_id': 'w'});
+        return _json({'status_code': 0});
+      });
+      final api = DouyinWebApi(
+        client: client,
+        signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+      );
+      addTearDown(api.close);
+      api.setUserCookie('ttwid=t1; sessionid=user-sid; sid_guard=user-guard');
+
+      await expectLater(
+        api.likePost('p1', true),
+        throwsA(
+          isA<DouyinApiException>().having(
+            (error) => error.code,
+            'code',
+            'WRITE_UNAVAILABLE',
+          ),
+        ),
+      );
+      expect(anyWrite, 0);
+      expect(api.sessionCookieMap()['sessionid'], 'user-sid');
+      expect(api.hasUserCookie, isTrue);
+    });
+
+    test('响应 Set-Cookie 想把当前 sessionid 换成别的会话时不采纳', () async {
+      final client = MockClient((request) async {
+        if (request.url.path == '/aweme/v1/web/tab/feed/') {
+          return _json(
+            _postJson(),
+            headers: {
+              'set-cookie':
+                  'sessionid=guest-sid; Path=/; Domain=.douyin.com, '
+                  'sid_guard=guest-guard; Path=/; Domain=.douyin.com',
+            },
+          );
+        }
+        return _json({'status_code': 0});
+      });
+      final api = _api(client);
+      addTearDown(api.close);
+      api.setUserCookie('ttwid=t1; sessionid=user-sid; sid_guard=user-guard');
+
+      final page = await api.fetchFeed(count: 1);
+      expect(page.items, hasLength(1));
+      expect(api.sessionCookieMap()['sessionid'], 'user-sid');
+      expect(api.sessionCookieMap()['sid_guard'], 'user-guard');
+      expect(api.hasUserCookie, isTrue);
     });
 
     test('直连读回 status 8 时由页面确认：页面有登录则正常返回并吸收续期 Cookie', () async {

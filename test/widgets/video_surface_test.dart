@@ -965,27 +965,31 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    _surfaceTest('浏览器拦截有声自动播放时静音起播，再次点击恢复声音', (tester) async {
+    _surfaceTest('浏览器拦截有声自动播放时静音起播并提示，首次点击直接恢复声音', (tester) async {
       platform.failPlays = 1;
       await pumpSurface(tester);
       final player = _player(tester);
       expect(player.value.isPlaying, isTrue);
       expect(player.value.volume, 0);
       expect(find.text('浏览器限制了有声自动播放，点击视频即可恢复声音'), findsOneWidget);
+      expect(find.byKey(const ValueKey('player_unmute_hint')), findsOneWidget);
 
-      await _tapSurface(tester);
-      expect(player.value.isPlaying, isFalse);
-      expect(player.value.volume, 0);
-
+      // 第一次点击只恢复声音，不打断正在播放的视频。
       await _tapSurface(tester);
       expect(player.value.isPlaying, isTrue);
       expect(player.value.volume, 1);
+      expect(find.byKey(const ValueKey('player_unmute_hint')), findsNothing);
       expect(
         platform.calls
             .where((call) => call.$1 == 'volume')
             .map((call) => call.$3),
         containsAllInOrder([0.0, 1.0]),
       );
+
+      // 恢复声音之后，再次点击才按正常逻辑暂停。
+      await _tapSurface(tester);
+      expect(player.value.isPlaying, isFalse);
+      expect(player.value.volume, 1);
       expect(tester.takeException(), isNull);
     });
 

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:http/http.dart' as http;
 
 import '../models/danmaku.dart';
@@ -204,6 +204,13 @@ class DouyinWebApi {
 
   /// 写接口普通抖动重试间隔（对齐 MyDouyin 默认 1 秒，不 rapid-fire）。
   Duration writeRetryDelay = const Duration(seconds: 1);
+
+  /// 是否允许在没有页面签名环境时直连写接口。
+  ///
+  /// MyDouyin 实测（2026-11-16）：用会话 Cookie 从普通 HTTP 客户端直接写，
+  /// 抖音会回「用户未登录」并把整个会话登出。生产默认禁止，仅测试直连策略时开启。
+  @visibleForTesting
+  bool allowUnsafeDirectWrites = false;
 
   DateTime? _writeCooldownUntil;
   Future<void> _writeTail = Future<void>.value();
@@ -2373,6 +2380,13 @@ class DouyinWebApi {
       // 所有写请求串行化（MyDouyin writeGate），避免并发写互踩会话风控计数。
       return _serializedWrite(() async {
         _throwIfWriteCoolingDown();
+        if (!pageBridgeAvailable && !allowUnsafeDirectWrites) {
+          // 没有页面桥时直连带会话 Cookie 写会被抖音判定未登录并登出整个会话。
+          throw const DouyinApiException(
+            'WRITE_UNAVAILABLE',
+            '当前平台没有可用的抖音页面签名环境；为避免账号被登出，点赞、收藏、关注、评论等写操作已停用，请使用 Web 版（本机浏览器签名）或在抖音客户端内操作',
+          );
+        }
         await _ensureSession();
         if (pageBridgeAvailable) {
           try {
@@ -2385,8 +2399,12 @@ class DouyinWebApi {
               useWriteDomain: useWriteDomain,
               retry: retryWrite,
             );
-          } on _PageBridgeOffline {
-            // 仅当本机浏览器桥不可达时退回直连 HTTP；页面已给出风控/未登录结论绝不降级重发。
+          } on _PageBridgeOffline catch (error) {
+            // 页面桥不可用时绝不降级成直连写：裸写会被判未登录并登出账号。
+            throw DouyinApiException(
+              'WRITE_UNAVAILABLE',
+              '抖音页面签名窗口不可用（$error），本次操作已取消以免账号被登出',
+            );
           }
         }
         return _runDirectWriteWithRetry(
@@ -3053,15 +3071,17 @@ class DouyinWebApi {
       ..._decodeCookieHeaderMap(response.headers['x-douyin-cookies']),
     };
     if (updates.isEmpty) return;
-    if (fromPageBridge && !hasUserCookie) {
-      // 匿名会话不接收页面桥浏览器里的登录 Cookie，避免把浏览器账号误当成 App 登录态。
-      for (final key in _sessionBoundCookieKeys) {
-        updates.remove(key);
+    if (!hasUserCookie) {
+      if (fromPageBridge) {
+        // 匿名会话不接收页面桥浏览器里的登录 Cookie，避免把浏览器账号误当成 App 登录态。
+        for (final key in _sessionBoundCookieKeys) {
+          updates.remove(key);
+        }
+        if (updates.isEmpty) return;
       }
-      if (updates.isEmpty) return;
-    } else if (fromPageBridge) {
-      // 页面桥回传的是整个浏览器 Cookie 镜像，可能来自浏览器里残留的别的账号。
-      // 会话标识冲突时整组丢弃，不能让一次写请求把当前登录态换掉。
+    } else {
+      // 任何响应（含写接口 Set-Cookie / 页面桥镜像）想换掉当前登录的 sessionid 时，
+      // 都不采纳：抖音风控踢下线或页面桥浏览器残留的别的账号会话绝不能覆盖当前账号。
       final currentSid = _userCookies['sessionid'] ?? '';
       final currentSsid = _userCookies['sessionid_ss'] ?? '';
       final incomingSid = updates['sessionid'] ?? '';
@@ -3080,13 +3100,15 @@ class DouyinWebApi {
           updates.remove(key);
         }
       } else {
-        // 客户端原本没有的 sessionid / sessionid_ss 不因镜像回传而凭空多出。
+        // 客户端原本没有的 sessionid / sessionid_ss 不因响应回传而凭空多出。
         for (final key in const ['sessionid', 'sessionid_ss']) {
           if ((_userCookies[key] ?? '').isEmpty) updates.remove(key);
         }
       }
-      // 设备指纹与会话键之外的镜像内容同样不吸收，登录 Cookie 不随点赞漂移。
-      updates.removeWhere((key, _) => !_mirrorAbsorbableKeys.contains(key));
+      if (fromPageBridge) {
+        // 设备指纹与会话键之外的镜像内容同样不吸收，登录 Cookie 不随点赞漂移。
+        updates.removeWhere((key, _) => !_mirrorAbsorbableKeys.contains(key));
+      }
       if (updates.isEmpty) return;
     }
 

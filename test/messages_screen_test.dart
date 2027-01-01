@@ -49,7 +49,11 @@ class _NoticeApi extends DouyinWebApi {
         items: [
           DouyinNotice(
             id: 'n-$group',
-            title: noticeType == 31 ? '小明 评论了你的作品' : '小明 赞了你的评论',
+            title: switch (noticeType) {
+              31 => '小明 评论了你的作品',
+              45 => '小明 在评论中提到了你',
+              _ => '小明 赞了你的评论',
+            },
             content: '分组 $group',
             type: noticeType,
             secUid: 'sec-1',
@@ -178,6 +182,38 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('小明 评论了你的作品'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoFeedScreen), findsOneWidget);
+    expect(find.byType(CommentsSheet), findsOneWidget);
+    expect(find.text('还没有评论，来抢占沙发吧'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('@我 通知打开对应作品并自动拉起评论区', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = _NoticeApi(noticeType: 45);
+    final controller = AppController(api: api, im: _CountingIm());
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: MessagesScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    controller.setNavigationIndex(1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('通知'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('小明 在评论中提到了你'));
     await tester.pumpAndSettle();
     expect(find.byType(VideoFeedScreen), findsOneWidget);
     expect(find.byType(CommentsSheet), findsOneWidget);

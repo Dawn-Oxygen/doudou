@@ -779,6 +779,54 @@ class ImUserInfo {
   }
 }
 
+/// 从通知块中提取作品 ID：兼容直接字段、嵌套 aweme 对象与 schema/网页链接。
+String _noticeAwemeIdFrom(Map<String, dynamic> block) {
+  String clean(Object? value) {
+    final text = _text(value);
+    return text == '0' ? '' : text;
+  }
+
+  for (final key in const ['aweme_id', 'item_id', 'video_id']) {
+    final direct = clean(block[key]);
+    if (direct.isNotEmpty) return direct;
+  }
+  for (final nestedKey in const [
+    'aweme',
+    'comment',
+    'level1_comment',
+    'reply_comment',
+  ]) {
+    final nested = _mapOf(block[nestedKey]);
+    for (final key in const ['aweme_id', 'item_id', 'video_id']) {
+      final value = clean(nested[key]);
+      if (value.isNotEmpty) return value;
+    }
+  }
+  for (final key in const [
+    'schema_url',
+    'work_url',
+    'web_url',
+    'share_url',
+    'share_info',
+  ]) {
+    final raw = _text(block[key]);
+    if (raw.isEmpty) continue;
+    final parsed = Uri.tryParse(raw);
+    final query = parsed?.queryParameters ?? const <String, String>{};
+    for (final key in const ['aweme_id', 'item_id', 'video_id']) {
+      final value = clean(query[key]);
+      if (value.isNotEmpty) return value;
+    }
+    if (raw.contains('aweme/detail/') ||
+        raw.contains('/video/') ||
+        raw.contains('/note/')) {
+      final match = RegExp(r'(\d{5,})').firstMatch(raw);
+      if (match != null) return match.group(1)!;
+    }
+  }
+  return '';
+}
+
 /// 通知中心的一条消息。
 class DouyinNotice {
   const DouyinNotice({
@@ -896,14 +944,38 @@ class DouyinNotice {
     final id = nid is String && nid.isNotEmpty
         ? nid
         : _text(json['nid'] ?? json['notice_id'] ?? json['id']);
-    final awemeId = _text(
-      json['aweme_id'] ??
-          digg['aweme_id'] ??
-          comment['aweme_id'] ??
-          _mapOf(digg['aweme'])['aweme_id'] ??
-          _mapOf(comment['aweme'])['aweme_id'] ??
-          _mapOf(_mapOf(comment['comment'])['aweme'])['aweme_id'],
-    );
+    // @我 通知的作品 ID 常放在 at 块的 schema_url（aweme://aweme/detail/<id>?cid=...）
+    // 或 at.aweme_id / at.aweme.aweme_id 中，不再只查顶层与评论块。
+    final atBlock = _mapOf(at);
+    final awemeBlocks = switch (type) {
+      45 => [
+        atBlock,
+        json,
+        digg,
+        comment,
+        _mapOf(comment['comment']),
+        _mapOf(comment['level1_comment']),
+        _mapOf(comment['reply_comment']),
+        general,
+      ],
+      31 => [
+        comment,
+        _mapOf(comment['comment']),
+        _mapOf(comment['level1_comment']),
+        _mapOf(comment['reply_comment']),
+        json,
+        digg,
+        atBlock,
+        general,
+      ],
+      41 => [digg, _mapOf(digg['comment']), json, comment, atBlock, general],
+      _ => [json, digg, comment, atBlock, general],
+    };
+    var awemeId = '';
+    for (final block in awemeBlocks) {
+      awemeId = _noticeAwemeIdFrom(block);
+      if (awemeId.isNotEmpty) break;
+    }
     return DouyinNotice(
       id: id,
       title: title,

@@ -231,8 +231,11 @@ class _VideoSurfaceState extends State<VideoSurface>
         await controller.dispose();
         return;
       }
-      if (_userMuted && controller.value.volume > 0) {
-        await controller.setVolume(0);
+      if (_userMuted || _autoplayMuted) {
+        if (controller.value.volume > 0) await controller.setVolume(0);
+      } else if (controller.value.volume <= 0) {
+        // 预热/复用控制器可能还停留在静音状态，接管后明确恢复音量。
+        await controller.setVolume(1);
       }
       await controller.setLooping(_shouldLoop);
       await controller.setPlaybackSpeed(_preferences!.playbackSpeed);
@@ -486,6 +489,7 @@ class _VideoSurfaceState extends State<VideoSurface>
       _autoplayMuted = true;
       await controller.setVolume(0);
       await controller.play();
+      if (mounted) setState(() {});
       if (mounted && !_autoplayHintShown) {
         _autoplayHintShown = true;
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -504,6 +508,7 @@ class _VideoSurfaceState extends State<VideoSurface>
     } catch (_) {
       // 控制器已切换或释放时忽略。
     }
+    if (mounted) setState(() {});
   }
 
   /// 本地地址全部失效时，通过作品详情接口重新签发播放地址。
@@ -646,6 +651,11 @@ class _VideoSurfaceState extends State<VideoSurface>
   void _togglePlay() {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
+    if (_autoplayMuted && !_userMuted) {
+      // 浏览器拦截有声自动播放后处于静音播放：第一次点按只恢复声音，不打断播放。
+      unawaited(_resumePlayback(controller, userGesture: true));
+      return;
+    }
     setState(() {
       if (controller.value.isPlaying) {
         controller.pause();
@@ -1125,6 +1135,45 @@ class _VideoSurfaceState extends State<VideoSurface>
                   ],
                 );
               },
+            ),
+          if (_autoplayMuted &&
+              !_userMuted &&
+              (controller?.value.isInitialized ?? false))
+            Positioned(
+              top: 72,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    key: const ValueKey('player_unmute_hint'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.overlayScrim,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusPill),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.volume_off_rounded,
+                          color: AppTheme.onOverlay,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '已静音播放 · 点击开启声音',
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: AppTheme.onOverlay),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           if (_boostSpeed != null)
             Positioned(

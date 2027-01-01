@@ -36,6 +36,32 @@ const SIGN_BASE_PARAMS =
   'device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1' +
   '&version_code=170400&version_name=17.4.0';
 
+// 与 App 直连请求相同的 Chrome/130 Windows 身份：页面桥写入若与读取的 UA/指纹不一致，
+// 抖音会把同一会话当成两台设备并踢下线。
+const CLIENT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+  '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const CLIENT_UA_METADATA = {
+  brands: [
+    { brand: 'Not/A)Brand', version: '8' },
+    { brand: 'Chromium', version: '130' },
+    { brand: 'Google Chrome', version: '130' },
+  ],
+  fullVersionList: [
+    { brand: 'Not/A)Brand', version: '8.0.0.0' },
+    { brand: 'Chromium', version: '130.0.0.0' },
+    { brand: 'Google Chrome', version: '130.0.0.0' },
+  ],
+  fullVersion: '130.0.0.0',
+  platform: 'Windows',
+  platformVersion: '10.0.0',
+  architecture: 'x86',
+  model: '',
+  mobile: false,
+  bitness: '64',
+  wow64: false,
+};
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function findBrowserExecutable() {
@@ -480,6 +506,14 @@ class DouyinPageBridge {
     // 不开启 Runtime.enable：桥只用 Runtime.evaluate 命令、不订阅事件，
     // 少启用一个调试代理域可降低被页面反自动化脚本察觉的面。
     await this.cdp.send('Network.enable');
+    try {
+      await this.cdp.send('Emulation.setUserAgentOverride', {
+        userAgent: CLIENT_UA,
+        acceptLanguage: 'zh-CN,zh;q=0.9',
+        platform: 'Win32',
+        userAgentMetadata: CLIENT_UA_METADATA,
+      });
+    } catch (_) {}
   }
 
   async _ensureDouyinTab() {
@@ -610,18 +644,48 @@ class DouyinPageBridge {
     }
   }
 
-  // 把客户端新登录 Cookie 同步进浏览器；清除同名旧 host-only Cookie 避免重复发送。
+  // 把客户端的 Cookie 完整同步进浏览器；清除同名旧 host-only Cookie 避免重复发送。
   async _pushClientCookies(cookieMap) {
     const entries = Object.entries(cookieMap || {}).filter(([k, v]) =>
       Boolean(k && v),
     );
-    for (const [name, value] of entries) {
+    if (!entries.length) return;
+    const existingHostOnly = new Set();
+    try {
+      const raw = await this._readRawCookies();
+      for (const ck of raw) {
+        if (
+          ck.name &&
+          (ck.domain === 'www.douyin.com' || ck.domain === 'www-hj.douyin.com')
+        ) {
+          existingHostOnly.add(`${ck.name}|${ck.domain}`);
+        }
+      }
+    } catch (_) {}
+    for (const [name] of entries) {
       for (const domain of ['www.douyin.com', 'www-hj.douyin.com']) {
+        if (!existingHostOnly.has(`${name}|${domain}`)) continue;
         try {
           await this.cdp.send('Network.deleteCookies', { name, domain });
         } catch (_) {}
       }
-      await this._writeCookieSet([{ name, value, domain: '.douyin.com' }]);
+    }
+    const cookies = entries.map(([name, value]) => ({
+      name,
+      value: String(value),
+      domain: '.douyin.com',
+      path: '/',
+      secure: true,
+      httpOnly: false,
+    }));
+    try {
+      await this.cdp.send('Network.setCookies', { cookies });
+    } catch (_) {
+      for (const cookie of cookies) {
+        await this._writeCookieSet([
+          { name: cookie.name, value: cookie.value, domain: cookie.domain },
+        ]);
+      }
     }
   }
 
@@ -642,8 +706,9 @@ class DouyinPageBridge {
     }
   }
 
-  // 对齐 MyDouyin 的 syncCookies / PrepareDouyinWrite：浏览器自身续期的普通 Cookie 不被旧值覆盖，
-  // 但客户端登录态存在时总是以客户端会话为准，防止浏览器里残留/变化的其他账号覆盖当前账号。
+  // 写请求前后保持同一身份：客户端登录态存在时，先清掉浏览器残留会话，
+  // 再把客户端的整份 Cookie（含 ttwid / odin_tt / UIFID / s_v_web_id / msToken）
+  // 覆盖进浏览器，避免读请求与写请求被抖音识别成两台设备而踢下线。
   async _syncBefore(clientCookies) {
     await this._ensureDouyinTab();
     let browserMap = await this._exportCookies();
@@ -651,16 +716,18 @@ class DouyinPageBridge {
 
     if (clientSession) {
       await this._applyClientSession(clientCookies);
+      await this._pushClientCookies(clientCookies);
       browserMap = await this._exportCookies();
-    }
-    // 其余 Cookie 只补浏览器尚未持有的键，保留浏览器自身续期的值。
-    const missing = {};
-    for (const [k, v] of Object.entries(clientCookies || {})) {
-      if (v && !browserMap[k]) missing[k] = v;
-    }
-    if (Object.keys(missing).length) {
-      await this._pushClientCookies(missing);
-      browserMap = await this._exportCookies();
+    } else {
+      // 匿名会话只补浏览器尚未持有的键，保留浏览器自身续期的值。
+      const missing = {};
+      for (const [k, v] of Object.entries(clientCookies || {})) {
+        if (v && !browserMap[k]) missing[k] = v;
+      }
+      if (Object.keys(missing).length) {
+        await this._pushClientCookies(missing);
+        browserMap = await this._exportCookies();
+      }
     }
 
     browserMap = await this._unifyWriteCookies(browserMap);
