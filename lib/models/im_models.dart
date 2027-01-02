@@ -32,7 +32,13 @@ class ImConversation {
     this.lastMessage,
     BigInt? peerUid,
     this.peerSecUid = '',
-  }) : peerUid = peerUid ?? BigInt.zero;
+    this.desc = '',
+    this.notice = '',
+    BigInt? ownerUid,
+    this.secOwner = '',
+    this.participantsCount = 0,
+  }) : peerUid = peerUid ?? BigInt.zero,
+       ownerUid = ownerUid ?? BigInt.zero;
 
   final String id;
   final BigInt shortId;
@@ -57,7 +63,29 @@ class ImConversation {
   final BigInt peerUid;
   final String peerSecUid;
 
+  /// 群简介与群公告（仅群聊）。
+  final String desc;
+  final String notice;
+
+  /// 群主 uid 与 sec_uid。
+  final BigInt ownerUid;
+  final String secOwner;
+
+  /// 接口返回的群成员总数；未返回时为 0。
+  final int participantsCount;
+
   bool get isGroup => type == 2;
+
+  /// 群成员总数，接口未给总数时退回当前已加载人数。
+  int get memberCount => participantsCount > participants.length
+      ? participantsCount
+      : participants.length;
+
+  /// 列表与聊天页使用的头像；群聊优先用 `a:ab_avatar`（与网页端一致）。
+  String get displayAvatar {
+    final ab = coreExt['a:ab_avatar'] ?? '';
+    return ab.isNotEmpty ? ab : avatar;
+  }
 
   int get unread => (badge - readBadge).clamp(0, 9999);
 
@@ -100,6 +128,11 @@ class ImConversation {
     ImMessage? lastMessage,
     BigInt? peerUid,
     String? peerSecUid,
+    String? desc,
+    String? notice,
+    BigInt? ownerUid,
+    String? secOwner,
+    int? participantsCount,
   }) {
     return ImConversation(
       id: id,
@@ -120,6 +153,11 @@ class ImConversation {
       lastMessage: lastMessage ?? this.lastMessage,
       peerUid: peerUid ?? this.peerUid,
       peerSecUid: peerSecUid ?? this.peerSecUid,
+      desc: desc ?? this.desc,
+      notice: notice ?? this.notice,
+      ownerUid: ownerUid ?? this.ownerUid,
+      secOwner: secOwner ?? this.secOwner,
+      participantsCount: participantsCount ?? this.participantsCount,
     );
   }
 

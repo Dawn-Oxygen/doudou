@@ -16,6 +16,7 @@ import '../widgets/douyin_emoji_text.dart';
 import '../widgets/im_emoji_panel.dart';
 import '../widgets/ui_kit.dart';
 import 'author_screen.dart';
+import 'group_profile_screen.dart';
 import 'video_feed_screen.dart';
 
 Future<List<T>?> _ignoreEmojiError<T>(Future<List<T>> future) =>
@@ -511,12 +512,15 @@ class _ImChatScreenState extends State<ImChatScreen> {
 
   String get _avatar {
     if (_peer != null && _peer!.avatarUrl.isNotEmpty) return _peer!.avatarUrl;
-    return _conversation.avatar;
+    return _conversation.displayAvatar;
   }
 
-  /// 单聊里点顶栏头像/昵称进入对方抖音主页；群聊暂不支持。
+  /// 单聊点顶栏进入对方抖音主页；群聊进入群聊资料页。
   void _openPeerProfile() {
-    if (_conversation.isGroup) return;
+    if (_conversation.isGroup) {
+      unawaited(showGroupProfileScreen(context, _conversation));
+      return;
+    }
     final secUid = _conversation.peerSecUid;
     if (secUid.isEmpty) return;
     final peer =
@@ -710,8 +714,8 @@ class _ImChatScreenState extends State<ImChatScreen> {
   }
 
   Widget _buildChatHeader(ColorScheme colors) {
-    final canOpenProfile =
-        !_conversation.isGroup && _conversation.peerSecUid.isNotEmpty;
+    final isGroup = _conversation.isGroup;
+    final canOpenProfile = isGroup || _conversation.peerSecUid.isNotEmpty;
     final header = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -729,7 +733,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
     );
     if (!canOpenProfile) return header;
     return Tooltip(
-      message: '查看对方主页',
+      message: isGroup ? '查看群聊资料' : '查看对方主页',
       child: InkWell(
         onTap: _openPeerProfile,
         borderRadius: BorderRadius.circular(AppTheme.radiusPill),

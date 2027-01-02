@@ -1447,6 +1447,8 @@ class DouyinWebApi {
   }
 
   /// 解析作者的数字 user_id；关注接口只接受 user_id，不接受 sec_uid。
+  Future<String> resolveUserId(String secUid) => _resolveUserId(secUid);
+
   Future<String> _resolveUserId(String secUid) async {
     if (secUid.isEmpty) return '';
     final cached = _uidCache[secUid];

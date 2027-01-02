@@ -186,6 +186,7 @@ class DouyinImApi {
   static const _initCmd = 2043;
   static const _readCmd = 2002;
   static const _settingCmd = 921;
+  static const _createCmd = 609;
 
   String get _origin => _web.imOrigin;
 
@@ -213,6 +214,60 @@ class DouyinImApi {
   }) async {
     final list = await _loadConversations(maxPages: maxPages, onlyId: id);
     return list.isEmpty ? null : list.first;
+  }
+
+  /// 主动与某位用户创建单聊会话（官方 CreateConversationV2：命令 609，
+  /// `/v2/conversation/create`）。
+  ///
+  /// 请求体：1=会话类型（1 单聊）、2=参与者 uid（可重复，含自己与对方）、
+  /// 3=持久化、4=幂等 ID；回应：1=会话（1 id / 2 short_id / 3 类型 / 4 票据）、
+  /// 2=check_code、3=check_message。对方设置了私信权限等限制时
+  /// 会话为空并给出 check_message，这里原样抛出给界面提示。
+  Future<ImConversation> createConversation({required BigInt peerUid}) async {
+    _ensureLogin();
+    if (peerUid <= BigInt.zero) {
+      throw const DouyinImException('TARGET', '没有获取到对方的用户 ID，暂时无法发起私信');
+    }
+    if (selfUid <= BigInt.zero) {
+      await _loadConversations(maxPages: 1);
+    }
+    if (selfUid <= BigInt.zero) {
+      throw const DouyinImException('SELF_UID', '没有获取到当前账号的信息，请重新加载会话后再试');
+    }
+    final writer = _PbWriter()
+      ..fieldInt(1, 1)
+      ..fieldBigInt(2, selfUid)
+      ..fieldBigInt(2, peerUid);
+    writer
+      ..fieldInt(3, 1)
+      ..fieldString(4, _uuid());
+    final body = await _call(_createCmd, writer.takeBytes());
+    final checkCode = body.intOf(2) ?? 0;
+    final checkMessage = body.stringOf(3) ?? '';
+    final raw = body.bytesOf(1);
+    final fields = raw == null ? null : _decodeFields(raw);
+    final id = fields?.stringOf(1) ?? '';
+    if (id.isEmpty) {
+      throw DouyinImException(
+        'CREATE_$checkCode',
+        checkMessage.isNotEmpty ? checkMessage : '抖音未能创建私信会话，请稍后重试',
+      );
+    }
+    var conversation = ImConversation(
+      id: id,
+      shortId: fields?.bigOf(2) ?? BigInt.zero,
+      type: fields?.intOf(3) ?? 1,
+      ticket: fields?.stringOf(4) ?? '',
+      peerUid: peerUid,
+    );
+    // 补一次会话详情拿头像/昵称与完整票据；失败时仍可用创建回执打开聊天。
+    try {
+      final fresh = await refresh(conversation);
+      conversation = fresh.copyWith(peerUid: peerUid);
+    } catch (_) {
+      // 保持创建回执里的会话信息。
+    }
+    return conversation;
   }
 
   /// 同步会话设置到抖音（置顶 / 消息免打扰）。
@@ -600,6 +655,7 @@ class DouyinImApi {
       _initCmd => '/v1/message/get_message_by_init',
       _readCmd => '/v3/conversation/mark_read',
       _settingCmd => '/v1/conversation/set_setting_info',
+      _createCmd => '/v2/conversation/create',
       _ => throw DouyinImException('CMD', '未知私信命令 $cmd'),
     };
     late http.Response response;
@@ -743,6 +799,11 @@ class DouyinImApi {
       coreExt: _mapOf(core?.valuesOf(11)),
       settingExt: _mapOf(setting?.valuesOf(9)),
       participants: participants,
+      desc: core?.stringOf(6) ?? '',
+      notice: core?.stringOf(9) ?? '',
+      ownerUid: core?.bigOf(12),
+      secOwner: core?.stringOf(13) ?? '',
+      participantsCount: fields.intOf(7) ?? 0,
     );
   }
 

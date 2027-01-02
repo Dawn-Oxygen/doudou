@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:doudou/models/im_models.dart';
 import 'package:doudou/screens/author_screen.dart';
+import 'package:doudou/screens/group_profile_screen.dart';
 import 'package:doudou/screens/im_chat_screen.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
@@ -302,7 +303,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('单聊点击顶栏进入对方主页，群聊不提供入口', (tester) async {
+  testWidgets('单聊点击顶栏进入对方主页，群聊进入群聊资料页', (tester) async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
     });
@@ -386,8 +387,12 @@ void main() {
     );
     await _pumpChat(tester, controller, group);
     expect(find.byTooltip('查看对方主页'), findsNothing);
-    await tester.tap(find.text('测试会话'), warnIfMissed: false);
+    expect(find.byTooltip('查看群聊资料'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看群聊资料'));
     await tester.pumpAndSettle();
+    expect(find.byType(GroupProfileScreen), findsOneWidget);
+    expect(find.text('群聊资料'), findsOneWidget);
+    expect(find.text('测试会话'), findsWidgets);
     expect(find.byType(AuthorScreen), findsNothing);
     expect(tester.takeException(), isNull);
 

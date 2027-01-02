@@ -446,7 +446,7 @@ class _ConversationTileState extends State<_ConversationTile> {
               : conversation.displayName);
     final avatar = _peer?.avatarUrl.isNotEmpty == true
         ? _peer!.avatarUrl
-        : conversation.avatar;
+        : conversation.displayAvatar;
     final last = conversation.lastMessage;
     return Material(
       color: AppTheme.transparent,

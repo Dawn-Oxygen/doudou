@@ -1179,6 +1179,36 @@ class AppController extends ChangeNotifier {
     return match();
   }
 
+  /// 打开或主动发起与某位作者的私信会话。
+  ///
+  /// 已有会话直接返回；没有时解析对方的数字 uid，用官方 609 创建单聊。
+  Future<ImConversation> startConversationWith(VideoAuthor author) async {
+    if (!hasCookie) {
+      throw const DouyinImException('NO_LOGIN', '私信需要先登录抖音 Cookie');
+    }
+    final existing = await findConversationWith(author.id);
+    if (existing != null) return existing;
+    var uid = author.uid.trim();
+    if (uid.isEmpty) {
+      uid = (await api.resolveUserId(author.id)).trim();
+    }
+    final peer = BigInt.tryParse(uid);
+    if (peer == null || peer <= BigInt.zero) {
+      throw const DouyinImException('TARGET', '没有获取到对方的用户 ID，暂时无法发起私信');
+    }
+    final created = await im.createConversation(peerUid: peer);
+    final conversation = created.copyWith(
+      name: created.name.isEmpty ? author.nickname : created.name,
+      avatar: created.avatar.isEmpty ? author.avatarUrl : created.avatar,
+      peerSecUid: author.id,
+      peerUid: peer,
+    );
+    _conversations.removeWhere((item) => item.id == conversation.id);
+    _conversations.insert(0, conversation);
+    notifyListeners();
+    return conversation;
+  }
+
   /// 已读标记只覆盖标记时的最后一条消息；出现新消息时自动失效。
   ImConversation _applyReadMark(ImConversation conversation) {
     final marked = _readMarks[conversation.id];

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/video_post.dart';
+import '../services/douyin_im_api.dart';
 import '../services/douyin_web_api.dart';
 import '../services/gallery_saver.dart';
 import '../services/post_media_saver.dart';
@@ -43,6 +44,7 @@ class _AuthorScreenState extends State<AuthorScreen> {
   String? _error;
   bool _loading = true;
   bool _loadingMore = false;
+  bool _openingChat = false;
   bool _hasMore = false;
 
   @override
@@ -323,23 +325,31 @@ class _AuthorScreenState extends State<AuthorScreen> {
     );
   }
 
-  /// 打开与该作者已有的私信会话；抖音 Web 不能凭空新建会话，需先在抖音里发起过私信。
+  /// 打开与该作者的私信会话；还没有会话时主动用官方 609 创建。
   Future<void> _openChat(BuildContext context) async {
+    if (_openingChat) return;
     final controller = AppScope.of(context);
     if (!controller.hasCookie) {
       await showLoginSheet(context);
       return;
     }
-    final conversation = await controller.findConversationWith(_author.id);
-    if (!context.mounted) return;
-    if (conversation == null) {
+    setState(() => _openingChat = true);
+    try {
+      final conversation = await controller.startConversationWith(_author);
+      if (!context.mounted) return;
+      await showImChatScreen(context, conversation);
+    } on DouyinImException catch (error) {
+      if (!context.mounted) return;
       showAppSnackBar(
         context,
-        '没有找到与 ${_author.nickname} 的私信会话，请先在抖音 App 里发起私信',
+        error.message.isEmpty ? '发起私信失败，请稍后重试' : error.message,
       );
-      return;
+    } catch (_) {
+      if (!context.mounted) return;
+      showAppSnackBar(context, '发起私信失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _openingChat = false);
     }
-    await showImChatScreen(context, conversation);
   }
 
   Widget _buildHeader(BuildContext context, AppController controller) {
@@ -463,11 +473,17 @@ class _AuthorScreenState extends State<AuthorScreen> {
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   key: const ValueKey('author_message'),
-                  onPressed: () => _openChat(context),
+                  onPressed: _openingChat ? null : () => _openChat(context),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
-                  icon: const Icon(Icons.mail_outline_rounded, size: 18),
+                  icon: _openingChat
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.mail_outline_rounded, size: 18),
                   label: const Text('私信'),
                 ),
                 const SizedBox(width: 8),

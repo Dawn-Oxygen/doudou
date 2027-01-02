@@ -357,6 +357,138 @@ void main() {
     expect(body[5]!.single, 0);
   });
 
+  test('会话列表解析群资料字段与群成员首页', () async {
+    final conversationBytes = [
+      ..._fieldString(1, '0:2:9527'),
+      ..._fieldInt(2, 9527),
+      ..._fieldInt(3, 2),
+      ..._fieldString(4, 'group-ticket'),
+      ..._fieldBytes(6, [
+        ..._fieldBytes(1, [..._fieldInt(1, 1), ..._fieldString(5, 'sec-1')]),
+        ..._fieldBytes(1, [..._fieldInt(1, 2), ..._fieldString(5, 'sec-2')]),
+      ]),
+      ..._fieldInt(7, 5),
+      ..._fieldInt(8, 1),
+      ..._fieldBytes(50, [
+        ..._fieldString(5, '测试群'),
+        ..._fieldString(6, '群简介'),
+        ..._fieldString(7, 'icon-url'),
+        ..._fieldString(9, '群公告'),
+        ..._fieldBytes(11, [
+          ..._fieldString(1, 'a:ab_avatar'),
+          ..._fieldString(2, 'ab-avatar-url'),
+        ]),
+        ..._fieldInt(12, 1),
+        ..._fieldString(13, 'sec-1'),
+      ]),
+    ];
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    )..setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        if (request.url.path == '/v1/message/get_message_by_init') {
+          return http.Response.bytes(
+            _initResponse(cores: [conversationBytes]),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    final list = await im.loadConversations();
+    expect(list, hasLength(1));
+    final group = list.single;
+    expect(group.id, '0:2:9527');
+    expect(group.name, '测试群');
+    expect(group.desc, '群简介');
+    expect(group.notice, '群公告');
+    expect(group.ownerUid, BigInt.one);
+    expect(group.secOwner, 'sec-1');
+    expect(group.participantsCount, 5);
+    expect(group.memberCount, 5);
+    expect(group.displayAvatar, 'ab-avatar-url');
+    expect(group.participants.map((p) => p.secUid), ['sec-1', 'sec-2']);
+  });
+
+  test('主动发起私信走 609 创建会话并解析回执', () async {
+    final captured = <http.Request>[];
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    )..setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        captured.add(request);
+        if (request.url.path == '/v2/conversation/create') {
+          return http.Response.bytes([
+            ..._fieldInt(3, 0),
+            ..._fieldBytes(6, [
+              ..._fieldBytes(609, [
+                ..._fieldBytes(1, [
+                  ..._fieldString(1, '0:1:111:222'),
+                  ..._fieldInt(2, 77),
+                  ..._fieldInt(3, 1),
+                  ..._fieldString(4, 'new-ticket'),
+                ]),
+              ]),
+            ]),
+          ], 200);
+        }
+        // 会话详情刷新失败时应退回创建回执里的会话信息。
+        return http.Response.bytes(const [], 200);
+      }),
+    );
+    im.selfUid = BigInt.from(111);
+    final created = await im.createConversation(peerUid: BigInt.from(222));
+
+    final request = captured.first;
+    expect(request.url.path, '/v2/conversation/create');
+    final top = _decode(request.bodyBytes);
+    final wrapper = _decode(top[8]!.first as List<int>);
+    final body = _decode(wrapper[609]!.first as List<int>);
+    expect(body[1]!.single, 1);
+    expect(body[2], [111, 222]);
+    expect(body[3]!.single, 1);
+    expect((body[4]!.single as List<int>).isNotEmpty, isTrue);
+
+    expect(created.id, '0:1:111:222');
+    expect(created.shortId, BigInt.from(77));
+    expect(created.type, 1);
+    expect(created.ticket, 'new-ticket');
+    expect(created.peerUid, BigInt.from(222));
+  });
+
+  test('发起私信被权限拦截时抛出抖音给出的原因', () async {
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    )..setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        return http.Response.bytes([
+          ..._fieldInt(3, 0),
+          ..._fieldBytes(6, [
+            ..._fieldBytes(609, [
+              ..._fieldInt(2, 10),
+              ..._fieldString(3, '对方设置了私信权限，暂时无法发送私信'),
+            ]),
+          ]),
+        ], 200);
+      }),
+    );
+    im.selfUid = BigInt.from(111);
+    await expectLater(
+      im.createConversation(peerUid: BigInt.from(222)),
+      throwsA(
+        isA<DouyinImException>()
+            .having((e) => e.code, 'code', 'CREATE_10')
+            .having((e) => e.message, 'message', '对方设置了私信权限，暂时无法发送私信'),
+      ),
+    );
+  });
+
   test('会话置顶与免打扰走 set_setting_info 命令', () async {
     final captured = <http.Request>[];
     final web = DouyinWebApi(

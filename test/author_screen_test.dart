@@ -43,10 +43,26 @@ class _AuthorIm extends DouyinImApi {
       );
 
   final List<ImConversation> conversations;
+  final List<BigInt> createdPeers = [];
+  String? createError;
 
   @override
   Future<List<ImConversation>> loadConversations({int maxPages = 8}) async =>
       conversations;
+
+  @override
+  Future<ImConversation> createConversation({required BigInt peerUid}) async {
+    createdPeers.add(peerUid);
+    final message = createError;
+    if (message != null) throw DouyinImException('CREATE', message);
+    return ImConversation(
+      id: '0:1:1:$peerUid',
+      shortId: BigInt.from(77),
+      type: 1,
+      ticket: 'new-ticket',
+      peerUid: peerUid,
+    );
+  }
 
   @override
   Future<ImConversation> refresh(ImConversation conversation) async =>
@@ -114,13 +130,26 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('没有现成私信会话时给出明确提示', (tester) async {
-    await _pumpAuthor(tester, conversations: const []);
+  testWidgets('没有现成私信会话时主动创建并进入聊天', (tester) async {
+    final controller = await _pumpAuthor(tester, conversations: const []);
+
+    await tester.tap(find.byKey(const ValueKey('author_message')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImChatScreen), findsOneWidget);
+    expect((controller.im as _AuthorIm).createdPeers, [BigInt.from(1001)]);
+    expect(controller.conversations.map((item) => item.id), ['0:1:1:1001']);
+    expect(controller.conversations.single.name, '作者甲');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发起私信被抖音拒绝时提示原因', (tester) async {
+    final controller = await _pumpAuthor(tester, conversations: const []);
+    (controller.im as _AuthorIm).createError = '对方设置了私信权限，暂时无法发送私信';
 
     await tester.tap(find.byKey(const ValueKey('author_message')));
     await tester.pumpAndSettle();
     expect(find.byType(ImChatScreen), findsNothing);
-    expect(find.textContaining('没有找到与 作者甲 的私信会话'), findsOneWidget);
+    expect(find.text('对方设置了私信权限，暂时无法发送私信'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
   });
