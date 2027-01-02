@@ -1510,6 +1510,152 @@ class DouyinWebApi {
     }
   }
 
+  /// 直播间礼物列表：`live.douyin.com/webcast/gift/list/` 只读接口，
+  /// 带 Cookie 直连即可；失败时上层展示空态。
+  Future<List<LiveGift>> fetchLiveGifts(LiveRoom room) async {
+    if (room.id.isEmpty || room.id == '0') {
+      throw const DouyinApiException('LIVE_ROOM_INVALID', '直播间信息还没准备好');
+    }
+    final cookie = userCookie;
+    final params = <String, String>{
+      'aid': '6383',
+      'app_name': 'douyin_web',
+      'live_id': '1',
+      'device_platform': 'web',
+      'room_id': room.id,
+      'gift_scene': '2',
+    };
+    final match = RegExp(r'(?:^|;\s*)msToken=([^;]+)').firstMatch(cookie);
+    if (match != null) params['msToken'] = match.group(1)!;
+    final uri = Uri.parse('$liveOrigin/webcast/gift/list/').replace(
+      queryParameters: params,
+    );
+    late http.Response response;
+    try {
+      response = await _client
+          .get(
+            uri,
+            headers: {
+              'User-Agent': userAgent,
+              'Accept': 'application/json, text/plain, */*',
+              'Referer': 'https://live.douyin.com/${room.webRid}',
+              if (cookie.isNotEmpty) 'Cookie': cookie,
+              if (cookie.isNotEmpty) 'x-douyin-cookie': cookie,
+            },
+          )
+          .timeout(const Duration(seconds: 12));
+    } catch (_) {
+      throw const DouyinApiException('GIFT_LIST_FAILED', '礼物列表加载失败，请稍后重试');
+    }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      // 非 JSON 响应按失败处理，下方统一抛出。
+    }
+    if (response.statusCode != 200 || decoded is! Map) {
+      throw DouyinApiException(
+        'GIFT_LIST_FAILED',
+        '礼物列表加载失败（HTTP ${response.statusCode}）',
+      );
+    }
+    final data = decoded.map((key, value) => MapEntry('$key', value));
+    final payload = data['data'];
+    final map = payload is Map ? payload : const {};
+    final list = map['gift_list'] ?? data['gift_list'];
+    if (list is! List) return const [];
+    return list
+        .map(LiveGift.tryParse)
+        .whereType<LiveGift>()
+        .toList(growable: false);
+  }
+
+  /// 给主播送礼物（`/webcast/room/send_gift/`，房间页同源签名）。
+  ///
+  /// 与点赞相同：Web 端走本机抖音窗口页面桥（`/__douyin/page/live_gift`），
+  /// App 端走内置隐藏 WebView 桥；不回落直连、不重试。
+  /// 涉及真实抖币消费，UI 层必须先完成强确认。
+  Future<void> sendLiveGift(
+    LiveRoom room,
+    LiveGift gift, {
+    int count = 1,
+  }) async {
+    _requireLogin('送礼物');
+    final n = count.clamp(1, 999);
+    if (room.webRid.isEmpty || room.id.isEmpty || room.id == '0') {
+      throw const DouyinApiException('LIVE_ROOM_INVALID', '直播间信息还没准备好');
+    }
+    if (gift.id.isEmpty) {
+      throw const DouyinApiException('LIVE_GIFT_INVALID', '礼物信息无效，请重新选择');
+    }
+    final mobileBridge = mobilePageBridge;
+    if (!pageBridgeAvailable && mobileBridge == null) {
+      throw const DouyinApiException(
+        'BRIDGE_UNAVAILABLE',
+        '送礼需要抖音页面签名：请在 App 的「设置 → 账号与登录 → 抖音网页登录与验证」打开内置网页登录，或使用 Web 预览配合本机抖音窗口',
+      );
+    }
+    Map<String, dynamic>? data;
+    if (mobileBridge != null) {
+      try {
+        data = await mobileBridge.sendLiveGift(
+          webRid: room.webRid,
+          roomId: room.id,
+          giftId: gift.id,
+          giftCount: n,
+          cookies: sessionCookieMap(),
+        );
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能通过内置抖音网页完成送礼：请确认「设置 → 账号与登录 → 抖音网页登录与验证」可用且已登录后重试',
+        );
+      }
+    } else {
+      final http.Response response;
+      try {
+        response = await _client
+            .post(
+              Uri.parse('$_baseUrl/__douyin/page/live_gift'),
+              headers: const {'content-type': 'application/json'},
+              body: jsonEncode({
+                'webRid': room.webRid,
+                'roomId': room.id,
+                'giftId': gift.id,
+                'giftCount': n,
+                'cookies': sessionCookieMap(),
+              }),
+            )
+            .timeout(const Duration(seconds: 60));
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
+        );
+      }
+      _absorbResponseCookies(response, fromPageBridge: true);
+      try {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic>) data = decoded;
+      } catch (_) {}
+      if (response.statusCode != 200 || data == null) {
+        final message = data?['message'];
+        throw DouyinApiException(
+          'LIVE_GIFT_FAILED',
+          message is String && message.isNotEmpty
+              ? message
+              : '送礼失败（HTTP ${response.statusCode}），请稍后重试',
+        );
+      }
+    }
+    if (data['ok'] != true) {
+      throw DouyinApiException(
+        '${data['code'] ?? 'LIVE_GIFT_FAILED'}',
+        '${data['message'] ?? '抖音未接受这次送礼，请勿重复提交'}',
+      );
+    }
+  }
+
   /// 通知中心。
   ///
   /// [group] 取抖音真实的 `notice_group`：700 全部 / 401 粉丝 / 601 @我 /

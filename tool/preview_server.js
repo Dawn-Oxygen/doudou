@@ -169,6 +169,23 @@ async function handlePageBridge(req, res, url) {
       jsonWithCookies(res, 200, payload, updated || {});
       return;
     }
+    if (route === '/__douyin/page/live_gift' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object') {
+        json(res, 400, { ok: false, message: '请求体不是有效 JSON' });
+        return;
+      }
+      const result = await pageBridge.sendLiveGift({
+        webRid: typeof body.webRid === 'string' ? body.webRid : '',
+        roomId: typeof body.roomId === 'string' ? body.roomId : '',
+        giftId: typeof body.giftId === 'string' ? body.giftId : '',
+        giftCount: Number.isFinite(Number(body.giftCount)) ? Number(body.giftCount) : 1,
+        cookies: body.cookies && typeof body.cookies === 'object' ? body.cookies : {},
+      });
+      const { cookies: updated, ...payload } = result || {};
+      jsonWithCookies(res, 200, payload, updated || {});
+      return;
+    }
     if (route === '/__douyin/page/fetch' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (!body || typeof body.url !== 'string') {

@@ -175,3 +175,55 @@ class LiveRoom {
     return int.tryParse('${value ?? ''}') ?? 0;
   }
 }
+
+/// 直播间礼物条目：`/webcast/gift/list/` 的精简解析。
+class LiveGift {
+  const LiveGift({
+    required this.id,
+    required this.name,
+    required this.diamondCount,
+    required this.iconUrl,
+  });
+
+  final String id;
+  final String name;
+
+  /// 礼物单价（抖币）。
+  final int diamondCount;
+  final String iconUrl;
+
+  static LiveGift? tryParse(Object? json) {
+    if (json is! Map) return null;
+    final map = <String, dynamic>{
+      for (final entry in json.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
+    final id = '${map['id'] ?? map['gift_id'] ?? ''}';
+    if (id.isEmpty || id == '0') return null;
+    final icon = _iconOf(map['gift_icon'] ?? map['icon']);
+    return LiveGift(
+      id: id,
+      name:
+          '${map['name'] ?? map['gift_name'] ?? ''}'.isEmpty
+          ? '礼物 $id'
+          : '${map['name'] ?? map['gift_name']}',
+      diamondCount: _int(map['diamond_count'] ?? map['price']),
+      iconUrl: icon,
+    );
+  }
+
+  static String _iconOf(Object? value) {
+    if (value is Map) {
+      final list = value['url_list'];
+      if (list is List && list.isNotEmpty) return '${list.first}';
+    }
+    if (value is String) return value;
+    return '';
+  }
+
+  static int _int(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse('${value ?? ''}') ?? 0;
+  }
+}

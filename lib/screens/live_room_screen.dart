@@ -177,6 +177,64 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
   }
 
+  /// 打开礼物面板：加载礼物列表 → 选择礼物与数量 → 强确认后送礼。
+  Future<void> _openGiftSheet() async {
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _LiveGiftSheet(room: widget.room, onSend: _sendGift),
+    );
+  }
+
+  /// 送礼物：强确认后调房间页同源签名接口。
+  Future<void> _sendGift(LiveGift gift, int count) async {
+    final app = AppScope.of(context);
+    final cost = gift.diamondCount * count;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('确认送礼？'),
+        content: Text(
+          '将花费 $cost 抖币购买 $count 个「${gift.name}」赠送给主播。\n\n'
+          '这是真实消费，第三方客户端无法撤回或退款。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('live_gift_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('确认送礼'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await app.api.sendLiveGift(widget.room, gift, count: count);
+      if (!mounted) return;
+      showAppSnackBar(context, '已送出 $count 个「${gift.name}」');
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '送礼失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(context, '送礼失败，请稍后重试');
+    }
+  }
+
   Widget _buildFollowButton(AppController app) {
     final room = widget.room;
     final following = app.isFollowingAuthor(
@@ -294,6 +352,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           ),
         ),
         const SizedBox(width: 8),
+        IconButton.filledTonal(
+          key: const ValueKey('live_gift_button'),
+          onPressed: _openGiftSheet,
+          style: IconButton.styleFrom(
+            backgroundColor: fill,
+            foregroundColor: foreground,
+          ),
+          tooltip: '礼物',
+          icon: const Icon(Icons.redeem_rounded, size: 22),
+        ),
         IconButton.filled(
           key: const ValueKey('live_comment_send'),
           onPressed: busy ? null : _sendComment,
@@ -716,7 +784,7 @@ class _LiveSidePanel extends StatelessWidget {
               commentInput,
               const SizedBox(height: 8),
               Text(
-                '发言与点赞直播间由抖音房间页同源签名发出：Web 预览经本机抖音窗口，App 经内置隐藏网页（需先在「设置 → 抖音网页登录与验证」登录）；送礼暂未接入。',
+                '发言、点赞与送礼均由抖音房间页同源签名发出：Web 预览经本机抖音窗口，App 经内置隐藏网页（需先在「设置 → 抖音网页登录与验证」登录）。送礼为真实消费，确认后无法撤回。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                   height: 1.5,
@@ -737,5 +805,214 @@ class _LiveSidePanel extends StatelessWidget {
     if (uri != null) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
     }
+  }
+}
+
+/// 礼物面板：加载礼物列表，选择礼物与数量后回调 [_LiveGiftSheet.onSend]。
+class _LiveGiftSheet extends StatefulWidget {
+  const _LiveGiftSheet({required this.room, required this.onSend});
+
+  final LiveRoom room;
+  final void Function(LiveGift gift, int count) onSend;
+
+  @override
+  State<_LiveGiftSheet> createState() => _LiveGiftSheetState();
+}
+
+class _LiveGiftSheetState extends State<_LiveGiftSheet> {
+  List<LiveGift> _gifts = const [];
+  String? _error;
+  bool _loading = true;
+  LiveGift? _selected;
+  int _count = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final gifts = await AppScope.of(context).api.fetchLiveGifts(widget.room);
+      if (!mounted) return;
+      setState(() {
+        _gifts = gifts;
+        _loading = false;
+        _selected = gifts.isEmpty ? null : gifts.first;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '礼物列表加载失败，请稍后重试';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    if (_loading) {
+      return const Padding(
+        padding: EdgeInsets.all(40),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_error!, textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton.tonalIcon(
+              onPressed: _load,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_gifts.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          '当前直播间没有可用礼物，或抖音未返回礼物列表',
+          textAlign: TextAlign.center,
+          style: Theme.of(context)
+              .textTheme
+              .bodyMedium
+              ?.copyWith(color: colors.onSurfaceVariant),
+        ),
+      );
+    }
+    final selected = _selected;
+    final cost = selected == null ? 0 : selected.diamondCount * _count;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '选择礼物',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 10),
+            Flexible(
+              child: GridView.builder(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 4,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                  childAspectRatio: 0.82,
+                ),
+                itemCount: _gifts.length,
+                itemBuilder: (context, index) {
+                  final gift = _gifts[index];
+                  final active = gift.id == selected?.id;
+                  return InkWell(
+                    key: ValueKey('live_gift_${gift.id}'),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+                    onTap: () => setState(() {
+                      _selected = gift;
+                    }),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? colors.primaryContainer
+                            : colors.surfaceContainerLow,
+                        borderRadius:
+                            BorderRadius.circular(AppTheme.radiusMedium),
+                        border: Border.all(
+                          color: active ? colors.primary : Colors.transparent,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (gift.iconUrl.isNotEmpty)
+                            SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Image.network(
+                                gift.iconUrl,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, _, _) => Icon(
+                                  Icons.redeem_rounded,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.redeem_rounded,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          const SizedBox(height: 4),
+                          Text(
+                            gift.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                          Text(
+                            '${gift.diamondCount} 抖币',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final option in const [1, 10, 66, 188])
+                  ChoiceChip(
+                    key: ValueKey('live_gift_count_$option'),
+                    label: Text('x$option'),
+                    selected: _count == option,
+                    onSelected: (_) => setState(() => _count = option),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const ValueKey('live_gift_send'),
+              onPressed: selected == null
+                  ? null
+                  : () {
+                      Navigator.pop(context);
+                      widget.onSend(selected, _count);
+                    },
+              icon: const Icon(Icons.redeem_rounded, size: 18),
+              label: Text(
+                selected == null
+                    ? '选择礼物'
+                    : '送出「${selected.name}」x$_count（$cost 抖币）',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

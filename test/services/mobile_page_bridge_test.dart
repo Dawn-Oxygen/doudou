@@ -91,6 +91,24 @@ class _FakeMobileBridge implements DouyinMobilePageBridge {
   }
 
   @override
+  Future<Map<String, dynamic>> sendLiveGift({
+    required String webRid,
+    required String roomId,
+    required String giftId,
+    int giftCount = 1,
+    Map<String, String> cookies = const {},
+  }) async {
+    liveLikes.add({
+      'webRid': webRid,
+      'roomId': roomId,
+      'giftId': giftId,
+      'giftCount': giftCount,
+      'cookies': cookies,
+    });
+    return liveLikeReply ?? {'ok': true};
+  }
+
+  @override
   Future<bool> presentPage({
     String url = 'https://www.douyin.com/user/self',
     Map<String, String>? cookies,
@@ -531,5 +549,145 @@ void main() {
       'body': '<html>not json</html>',
     });
     expect(badBody['code'], 'LIVE_LIKE_UNCONFIRMED');
+  });
+
+  test('直播间送礼脚本携带礼物参数、CSRF 头与房间信息', () {
+    final script = buildInAppLiveGiftJs(
+      requestId: 7,
+      webRid: '615189692839',
+      roomId: '7001',
+      giftId: '3',
+      giftCount: 10,
+    );
+    expect(script, contains('window["DoudouPageBridge"]'));
+    expect(script, contains("'/webcast/room/send_gift/'"));
+    expect(script, contains("'x-secsdk-csrf-request'"));
+    expect(script, contains('615189692839'));
+    expect(script, contains('7001'));
+    expect(script, contains('gift_id: giftID'));
+    expect(script, contains('gift_count: String(giftCnt)'));
+    expect(script, contains("gift_action: '1'"));
+  });
+
+  test('直播间送礼回传解析与页面桥一致', () {
+    final ok = parseInAppLiveGiftReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 0}),
+    });
+    expect(ok['ok'], isTrue);
+
+    final ready = parseInAppLiveGiftReply({'error': '直播间页面还没准备好，请稍后再试'});
+    expect(ready['code'], 'LIVE_PAGE_NOT_READY');
+
+    final timeout = parseInAppLiveGiftReply({'http': 0, 'body': ''});
+    expect(timeout['code'], 'LIVE_GIFT_UNCONFIRMED');
+
+    final prompt = parseInAppLiveGiftReply({
+      'http': 200,
+      'body': jsonEncode({
+        'status_code': 70027,
+        'data': {'toast': '抖币不足，请充值后重试'},
+      }),
+    });
+    expect(prompt['code'], 'LIVE_GIFT_70027');
+    expect(prompt['message'], '抖币不足，请充值后重试');
+
+    final generic = parseInAppLiveGiftReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 8}),
+    });
+    expect(generic['ok'], isFalse);
+    expect(generic['code'], 'LIVE_GIFT_8');
+    expect(generic['message'], contains('抖音未接受送礼（8）'));
+  });
+
+  test('送礼走移动页面桥并携带礼物与房间信息', () async {
+    final bridge = _FakeMobileBridge();
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _jsonResponse({'e': 0, 'web_id': 'webid-123'});
+      }
+      return _jsonResponse({'status_code': 0, 'aweme_list': []});
+    });
+    final api = _apiWithDirectGuard(client);
+    addTearDown(api.close);
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    await api.sendLiveGift(
+      const LiveRoom(id: '7001', title: '直播间', webRid: '615'),
+      const LiveGift(
+        id: '3',
+        name: '玫瑰',
+        diamondCount: 1,
+        iconUrl: '',
+      ),
+      count: 10,
+    );
+    expect(bridge.liveLikes.single['webRid'], '615');
+    expect(bridge.liveLikes.single['roomId'], '7001');
+    expect(bridge.liveLikes.single['giftId'], '3');
+    expect(bridge.liveLikes.single['giftCount'], 10);
+    expect((bridge.liveLikes.single['cookies'] as Map)['sessionid'],
+        'user-session');
+  });
+
+  test('礼物列表解析 gift_list 并忽略无效条目', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'ttwid.bytedance.com') {
+        return http.Response(
+          '',
+          200,
+          headers: {
+            'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+          },
+        );
+      }
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _jsonResponse({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.host == 'live.douyin.com' &&
+          request.url.path == '/webcast/gift/list/') {
+        return _jsonResponse({
+          'status_code': 0,
+          'data': {
+            'gift_list': [
+              {
+                'id': 3,
+                'name': '玫瑰',
+                'diamond_count': 1,
+                'gift_icon': {
+                  'url_list': ['https://example.com/gift3.png'],
+                },
+              },
+              // 无 id 的条目应被忽略。
+              {'name': '无效礼物'},
+            ],
+          },
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _apiWithDirectGuard(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final gifts = await api.fetchLiveGifts(
+      const LiveRoom(id: '7001', title: '直播间', webRid: '615'),
+    );
+    expect(gifts, hasLength(1));
+    expect(gifts.single.id, '3');
+    expect(gifts.single.name, '玫瑰');
+    expect(gifts.single.diamondCount, 1);
+    expect(gifts.single.iconUrl, 'https://example.com/gift3.png');
   });
 }

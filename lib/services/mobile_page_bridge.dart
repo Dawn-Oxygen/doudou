@@ -49,6 +49,19 @@ abstract class DouyinMobilePageBridge {
     Map<String, String> cookies = const {},
   });
 
+  /// 给主播送礼物：需要房间页同源签名（`/webcast/room/send_gift/`）。
+  /// 涉及真实抖币消费，调用方必须先完成强确认。
+  ///
+  /// 返回结构与 `/__douyin/page/live_gift` 一致：
+  /// 成功 `{ok: true}`，失败 `{ok: false, code, message}`。
+  Future<Map<String, dynamic>> sendLiveGift({
+    required String webRid,
+    required String roomId,
+    required String giftId,
+    int giftCount = 1,
+    Map<String, String> cookies = const {},
+  });
+
   /// 弹出可见的内置抖音 WebView 供用户登录或完成滑块验证。
   /// 返回用户是否点了「完成」（而非直接关闭取消）。
   Future<bool> presentPage({

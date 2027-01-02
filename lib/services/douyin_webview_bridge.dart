@@ -467,6 +467,168 @@ Map<String, dynamic> parseInAppLiveLikeReply(Map<String, dynamic>? reply) {
   return {'ok': true};
 }
 
+/// 房间页送礼脚本：与点赞同源（`/webcast/room/send_gift/`）。
+///
+/// 送礼涉及真实抖币消费，界面层必须先完成强确认；脚本本身不做二次校验。
+@visibleForTesting
+String buildInAppLiveGiftJs({
+  required int requestId,
+  required String webRid,
+  required String roomId,
+  required String giftId,
+  int giftCount = 1,
+}) {
+  final args = jsonEncode([requestId, webRid, roomId, giftId, giftCount]);
+  final channelJs = jsonEncode(_channelName);
+  return '''
+(() => {
+  const [reqId, webRID, roomID, giftID, giftCnt] = $args;
+  const post = (payload) => {
+    try {
+      window[$channelJs].postMessage(JSON.stringify({ id: reqId, data: payload }));
+    } catch (_) {}
+  };
+  let finished = false;
+  const finish = (value) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(guardTimer);
+    post(value);
+  };
+  const guardTimer = setTimeout(() => finish({ timeout: true, http: 0, body: '' }), 36000);
+  (async () => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const mute = () => document.querySelectorAll('video,audio').forEach((m) => {
+      m.muted = true;
+      try { m.pause(); } catch (_) {}
+    });
+    const roomPath = '/' + webRID;
+    const startAt = Date.now();
+    let ready = false;
+    while (Date.now() - startAt < 20000) {
+      try {
+        mute();
+        if (location.origin === 'https://live.douyin.com' &&
+            location.pathname.replace(/[/]+\$/, '') === roomPath &&
+            document.readyState !== 'loading' &&
+            typeof window.bdms === 'object') {
+          ready = true;
+          break;
+        }
+      } catch (_) {}
+      await sleep(300);
+    }
+    if (!ready) return { error: '直播间页面还没准备好，请稍后再试' };
+    mute();
+    const url = new URL('/webcast/room/send_gift/', location.origin);
+    url.search = new URLSearchParams({
+      aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
+      language: navigator.language, enter_from: 'web_live',
+      cookie_enabled: navigator.cookieEnabled,
+      screen_width: screen.width, screen_height: screen.height,
+      browser_language: navigator.language, browser_platform: navigator.platform,
+      browser_name: 'Mozilla', browser_version: navigator.appVersion || '',
+      room_id: roomID,
+    });
+    const csrf = await new Promise((resolve) => {
+      try {
+        const head = new XMLHttpRequest();
+        head.open('HEAD', url.href);
+        head.withCredentials = true;
+        head.timeout = 5000;
+        head.setRequestHeader('x-secsdk-csrf-request', '1');
+        head.setRequestHeader('x-secsdk-csrf-version', '1.2.22');
+        head.onload = () => {
+          const raw = head.getResponseHeader('x-ware-csrf-token') || '';
+          const parts = raw.split(',');
+          resolve(parts.length > 1 ? parts[1].trim() : '');
+        };
+        head.onerror = head.ontimeout = head.onabort = () => resolve('');
+        head.send();
+      } catch (_) {
+        resolve('');
+      }
+    });
+    const out = await new Promise((resolve) => {
+      const req = new XMLHttpRequest();
+      req.open('POST', url.href);
+      req.withCredentials = true;
+      req.timeout = 10000;
+      req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+      if (csrf) req.setRequestHeader('x-secsdk-csrf-token', csrf);
+      req.onload = () => resolve({ http: req.status, body: req.responseText });
+      req.onerror = req.ontimeout = req.onabort = () => resolve({ http: 0, body: '' });
+      const form = new URLSearchParams({
+        room_id: roomID,
+        gift_id: giftID,
+        gift_count: String(giftCnt),
+        gift_action: '1',
+        panel_type: '1',
+      });
+      req.send(form.toString());
+    });
+    return out;
+  })().then(finish, (e) => finish({
+    http: 0, body: '', networkError: true, errorText: String((e && e.message) || e),
+  }));
+  return true;
+})()''';
+}
+
+/// 解析直播间送礼回传，语义对齐页面桥 `_parseLiveGiftReply`。
+@visibleForTesting
+Map<String, dynamic> parseInAppLiveGiftReply(Map<String, dynamic>? reply) {
+  Map<String, dynamic> unconfirmed(String detail) => {
+    'ok': false,
+    'code': 'LIVE_GIFT_UNCONFIRMED',
+    'message': '没收到抖音的送礼确认，请稍后重试；请勿重复提交，避免重复消费',
+  };
+  if (reply == null) return unconfirmed('empty reply');
+  final error = '${reply['error'] ?? ''}'.trim();
+  if (error.isNotEmpty) {
+    return {'ok': false, 'code': 'LIVE_PAGE_NOT_READY', 'message': error};
+  }
+  final rawHttp = reply['http'];
+  final http = rawHttp is num
+      ? rawHttp.toInt()
+      : int.tryParse('${rawHttp ?? ''}') ?? 0;
+  if (http == 0) return unconfirmed('network error or timeout');
+  final body = '${reply['body'] ?? ''}';
+  Object? decoded;
+  try {
+    decoded = jsonDecode(body);
+  } on FormatException {
+    return unconfirmed('HTTP $http non-JSON body');
+  }
+  if (decoded is! Map) return unconfirmed('HTTP $http non-JSON body');
+  final data = decoded.map((key, value) => MapEntry('$key', value));
+  final rawStatus = data['status_code'];
+  if (http != 200 || rawStatus is! num) {
+    return unconfirmed('HTTP $http status_code=${data['status_code']}');
+  }
+  final status = rawStatus.toInt();
+  if (status != 0) {
+    final rawData = data['data'];
+    final info = rawData is Map
+        ? rawData.map((key, value) => MapEntry('$key', value))
+        : data;
+    for (final field in const ['prompts', 'toast', 'error']) {
+      final raw = info[field];
+      final reason = raw is String ? raw.trim() : '';
+      if (reason.isNotEmpty) {
+        final clipped = String.fromCharCodes(reason.runes.take(100));
+        return {'ok': false, 'code': 'LIVE_GIFT_$status', 'message': clipped};
+      }
+    }
+    return {
+      'ok': false,
+      'code': 'LIVE_GIFT_$status',
+      'message': '抖音未接受送礼（$status）',
+    };
+  }
+  return {'ok': true};
+}
+
 /// 把两端 `runJavaScript` 经 Channel 回传的原始 JSON 文本解析为 Map。
 @visibleForTesting
 Map<String, dynamic> decodeChannelMessage(String raw) {
@@ -829,6 +991,30 @@ class InAppWebViewBridge implements DouyinMobilePageBridge {
       ),
     );
     return parseInAppLiveLikeReply(reply);
+  }
+
+  @override
+  Future<Map<String, dynamic>> sendLiveGift({
+    required String webRid,
+    required String roomId,
+    required String giftId,
+    int giftCount = 1,
+    Map<String, String> cookies = const {},
+  }) async {
+    final rid = webRid.trim();
+    final room = roomId.trim();
+    final reply = await _runInLiveRoom(
+      webRid: rid,
+      cookies: cookies,
+      buildJs: (id) => buildInAppLiveGiftJs(
+        requestId: id,
+        webRid: rid,
+        roomId: room,
+        giftId: giftId.trim(),
+        giftCount: giftCount,
+      ),
+    );
+    return parseInAppLiveGiftReply(reply);
   }
 
   @override
