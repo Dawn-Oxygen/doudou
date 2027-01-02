@@ -400,14 +400,58 @@ class _LoginSheetState extends State<LoginSheet> {
     );
   }
 
+  bool _usesInAppWeb() {
+    final bridge = AppScope.of(context).inAppPageBridge;
+    return bridge != null && bridge.isSupported;
+  }
+
   Future<void> _openDouyinWindow() async {
+    final controller = AppScope.of(context);
+    if (_usesInAppWeb()) {
+      setState(() {
+        _windowBusy = true;
+        _windowError = null;
+        _windowStatus = '正在打开内置抖音网页…';
+      });
+      try {
+        final completed = await controller.openInAppWebLogin();
+        if (!mounted) return;
+        final loggedIn = controller.hasCookie;
+        if (completed && loggedIn) {
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.pop(context);
+          messenger.showSnackBar(
+            const SnackBar(content: Text('内置抖音网页登录态已同步保存')),
+          );
+          return;
+        }
+        setState(() {
+          _windowBusy = false;
+          _windowError = null;
+          if (loggedIn) {
+            _windowStatus = '内置抖音网页登录态已同步保存。';
+          } else if (completed) {
+            _windowStatus = '已关闭内置网页；未检测到登录凭证，可重新打开完成登录。';
+          } else {
+            _windowStatus = '已关闭内置抖音网页窗口。';
+          }
+        });
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _windowBusy = false;
+          _windowStatus = null;
+          _windowError = '打开内置抖音网页失败：$error';
+        });
+      }
+      return;
+    }
     setState(() {
       _windowBusy = true;
       _windowError = null;
       _windowStatus = '正在启动本机抖音窗口…';
     });
     try {
-      final controller = AppScope.of(context);
       final opened = await controller.openDouyinWindow();
       if (!mounted) return;
       setState(() {
@@ -460,6 +504,8 @@ class _LoginSheetState extends State<LoginSheet> {
   }
 
   Widget _buildWindow(ColorScheme colors) {
+    final controller = AppScope.of(context);
+    final inApp = _usesInAppWeb();
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 8, 24, 28),
       child: Column(
@@ -471,17 +517,26 @@ class _LoginSheetState extends State<LoginSheet> {
               children: [
                 Row(
                   children: [
-                    Icon(Icons.verified_user_outlined, color: colors.primary),
+                    Icon(
+                      inApp
+                          ? Icons.phone_iphone_rounded
+                          : Icons.verified_user_outlined,
+                      color: colors.primary,
+                    ),
                     const SizedBox(width: 8),
-                    Text(
-                      '抖音官方窗口（最防风控）',
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Expanded(
+                      child: Text(
+                        inApp ? 'App 内置抖音网页（推荐）' : '抖音官方窗口（最防风控）',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '在宿主机 Edge / Chrome 里打开官方抖音页面扫码登录。点赞、收藏、关注以及风控时的读取回退都在该窗口内由抖音官方安全组件完成签名，登录态最稳定。',
+                  inApp
+                      ? '在 App 内置的抖音官方页面里扫码登录或完成滑块验证；完成后点击右上角「完成」，登录 Cookie 会自动同步保存。点赞、收藏、评论、私信和直播发言都使用这一登录态。'
+                      : '在宿主机 Edge / Chrome 里打开官方抖音页面扫码登录。点赞、收藏、关注以及风控时的读取回退都在该窗口内由抖音官方安全组件完成签名，登录态最稳定。',
                   style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: colors.onSurfaceVariant, height: 1.5),
                 ),
@@ -489,6 +544,7 @@ class _LoginSheetState extends State<LoginSheet> {
                   const SizedBox(height: 12),
                   Text(
                     _windowStatus!,
+                    key: const ValueKey('login_window_status'),
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: colors.primary),
                   ),
@@ -497,6 +553,7 @@ class _LoginSheetState extends State<LoginSheet> {
                   const SizedBox(height: 12),
                   Text(
                     _windowError!,
+                    key: const ValueKey('login_window_error'),
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(color: colors.error),
                   ),
@@ -505,33 +562,58 @@ class _LoginSheetState extends State<LoginSheet> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
+                    key: const ValueKey('login_window_open'),
                     onPressed: _windowBusy ? null : _openDouyinWindow,
-                    icon: const Icon(Icons.open_in_new_rounded),
-                    label: Text(_windowBusy ? '正在处理…' : '1. 打开抖音窗口扫码'),
+                    icon: Icon(
+                      inApp ? Icons.public_rounded : Icons.open_in_new_rounded,
+                    ),
+                    label: Text(
+                      _windowBusy
+                          ? '正在处理…'
+                          : inApp
+                          ? (controller.hasCookie
+                                ? '打开内置抖音网页'
+                                : '1. 打开内置抖音网页扫码登录')
+                          : '1. 打开抖音窗口扫码',
+                    ),
                   ),
                 ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.tonalIcon(
-                    onPressed: _windowBusy ? null : _syncWindowLogin,
-                    icon: const Icon(Icons.sync_rounded),
-                    label: const Text('2. 同步窗口登录态'),
+                if (!inApp) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _windowBusy ? null : _syncWindowLogin,
+                      icon: const Icon(Icons.sync_rounded),
+                      label: const Text('2. 同步窗口登录态'),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
           const SizedBox(height: 18),
-          _HintRow(
-            icon: Icons.info_outline_rounded,
-            text: '抖音窗口由本机 Web 预览服务（tool/preview_server.js）启动；手机或其他电脑通过局域网访问时，窗口会开在运行该服务的那台电脑上。',
-          ),
-          const SizedBox(height: 10),
-          _HintRow(
-            icon: Icons.shield_outlined,
-            text: 'Cookie 只在你本机窗口与抖抖之间同步，不会上传到第三方服务器。',
-          ),
+          if (inApp) ...[
+            const _HintRow(
+              icon: Icons.info_outline_rounded,
+              text: '手机端已改为 App 内置网页，无需在电脑上运行 Edge / Chrome 窗口；桌面浏览器窗口仅用于 Web 预览版。',
+            ),
+            const SizedBox(height: 10),
+            const _HintRow(
+              icon: Icons.lock_outline_rounded,
+              text: '登录 Cookie 只保存在本机，内置网页关闭后会自动把登录态同步给抖抖。',
+            ),
+          ] else ...[
+            const _HintRow(
+              icon: Icons.info_outline_rounded,
+              text: '抖音窗口由本机 Web 预览服务（tool/preview_server.js）启动；手机或其他电脑通过局域网访问时，窗口会开在运行该服务的那台电脑上。',
+            ),
+            const SizedBox(height: 10),
+            const _HintRow(
+              icon: Icons.shield_outlined,
+              text: 'Cookie 只在你本机窗口与抖抖之间同步，不会上传到第三方服务器。',
+            ),
+          ],
         ],
       ),
     );
