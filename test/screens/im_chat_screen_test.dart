@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:doudou/models/im_models.dart';
 import 'package:doudou/screens/author_screen.dart';
@@ -6,6 +7,7 @@ import 'package:doudou/screens/group_profile_screen.dart';
 import 'package:doudou/screens/im_chat_screen.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
+import 'package:doudou/services/im_media_picker.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/theme/app_theme.dart';
 import 'package:doudou/widgets/im_emoji_panel.dart';
@@ -35,10 +37,44 @@ class _ChatIm extends DouyinImApi {
   final sent = <String>[];
   final sentDynamic = <DouyinDynamicEmoji>[];
   final sentStickers = <DouyinSticker>[];
+  final sentImages = <Map<String, Object?>>[];
+  final sentVideos = <Map<String, Object?>>[];
+  String? mediaError;
 
   @override
   Future<ImConversation> refresh(ImConversation conversation) async =>
       conversation;
+
+  @override
+  Future<BigInt> sendImage(
+    ImConversation conversation,
+    Uint8List bytes, {
+    String fileName = 'image.jpg',
+  }) async {
+    sentImages.add({'bytes': bytes, 'name': fileName});
+    final error = mediaError;
+    if (error != null) throw DouyinImException('UPLOAD', error);
+    return BigInt.from(2001);
+  }
+
+  @override
+  Future<BigInt> sendVideo(
+    ImConversation conversation,
+    Uint8List videoBytes, {
+    required Uint8List coverBytes,
+    String fileName = 'video.mp4',
+    String coverName = 'cover.jpg',
+  }) async {
+    sentVideos.add({
+      'bytes': videoBytes,
+      'cover': coverBytes,
+      'name': fileName,
+      'coverName': coverName,
+    });
+    final error = mediaError;
+    if (error != null) throw DouyinImException('UPLOAD', error);
+    return BigInt.from(2002);
+  }
 
   @override
   Future<BigInt> sendText(String text, ImConversation conversation) async {
@@ -105,14 +141,18 @@ ImConversation _conversation({
 Future<void> _pumpChat(
   WidgetTester tester,
   AppController controller,
-  ImConversation conversation,
-) async {
+  ImConversation conversation, {
+  ImMediaPicker? mediaPicker,
+}) async {
   await tester.pumpWidget(
     AppScope(
       controller: controller,
       child: MaterialApp(
         theme: AppTheme.light(),
-        home: ImChatScreen(conversation: conversation),
+        home: ImChatScreen(
+          conversation: conversation,
+          mediaPicker: mediaPicker,
+        ),
       ),
     ),
   );
@@ -639,6 +679,152 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('聊天页可发送图片私信并展示本地预览', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    final imageBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+      '+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+
+    await _pumpChat(
+      tester,
+      controller,
+      _conversation(),
+      mediaPicker: (kind) async => ImMediaKind.image == kind
+          ? PickedImMedia(name: 'photo.png', bytes: imageBytes)
+          : null,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('im_media_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('发送图片'), findsOneWidget);
+    expect(find.text('发送视频'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('im_media_pick_image')));
+    await tester.pumpAndSettle();
+
+    expect(im.sentImages, hasLength(1));
+    expect(im.sentImages.single['name'], 'photo.png');
+    expect(im.sentImages.single['bytes'], imageBytes);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is MemoryImage,
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('[图片]'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('发送视频需先选择封面图并本地展示封面', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    final imageBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+      '+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+    final videoBytes = Uint8List.fromList([0, 1, 2, 3, 4]);
+    final requestedKinds = <ImMediaKind>[];
+
+    await _pumpChat(
+      tester,
+      controller,
+      _conversation(),
+      mediaPicker: (kind) async {
+        requestedKinds.add(kind);
+        if (kind == ImMediaKind.video) {
+          return PickedImMedia(name: 'clip.mp4', bytes: videoBytes);
+        }
+        return PickedImMedia(name: 'cover.png', bytes: imageBytes);
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('im_media_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('im_media_pick_video')));
+    await tester.pumpAndSettle();
+    expect(find.text('选择视频封面'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('im_video_cover_confirm')));
+    await tester.pumpAndSettle();
+
+    expect(requestedKinds, [ImMediaKind.video, ImMediaKind.image]);
+    expect(im.sentVideos, hasLength(1));
+    expect(im.sentVideos.single['bytes'], videoBytes);
+    expect(im.sentVideos.single['cover'], imageBytes);
+    expect(im.sentVideos.single['name'], 'clip.mp4');
+    expect(im.sentVideos.single['coverName'], 'cover.png');
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is MemoryImage,
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('媒体上传失败时移除占位消息并提示原因', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true)..mediaError = '上传失败：请检查网络后重试';
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    final imageBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+      '+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+
+    await _pumpChat(
+      tester,
+      controller,
+      _conversation(),
+      mediaPicker: (_) async =>
+          PickedImMedia(name: 'photo.png', bytes: imageBytes),
+    );
+    await tester.tap(find.byKey(const ValueKey('im_media_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('im_media_pick_image')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('上传失败：请检查网络后重试'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is MemoryImage,
+      ),
+      findsNothing,
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 }

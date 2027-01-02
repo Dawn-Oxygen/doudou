@@ -1523,6 +1523,48 @@ class DouyinWebApi {
     }, write: true);
   }
 
+  /// 获取私信媒体（图片 / 视频）上传所需的 ImageX / VOD 临时凭证。
+  Future<Map<String, dynamic>> fetchImUploadConfig() async {
+    _requireLogin('上传图片或视频');
+    final data = await _get(
+      '/aweme/v1/web/im/upload/config/v2',
+      const {},
+      referer: 'https://www.douyin.com/chat?isPopup=1',
+      commonOverrides: const {
+        'update_version_code': '170400',
+        'version_code': '170400',
+        'version_name': '17.4.0',
+        'pc_libra_divert': 'Windows',
+        'support_h265': '1',
+        'support_dash': '0',
+        'downlink': '10',
+        'effective_type': '4g',
+        'round_trip_time': '50',
+      },
+    );
+    final status = data['status_code'];
+    if (status is num && status != 0) {
+      throw DouyinApiException(
+        'UPLOAD_CONFIG_$status',
+        '获取上传配置失败（$status），请稍后重试',
+      );
+    }
+    return data;
+  }
+
+  /// 当前登录账号的数字 uid（媒体上传、弹幕等接口需要）。
+  Future<String> resolveSelfUid() async {
+    if (_selfUid.isNotEmpty) return _selfUid;
+    if (!hasUserCookie) return '';
+    try {
+      final author = await fetchSelfProfile();
+      if (author.uid.isNotEmpty) _selfUid = author.uid;
+    } on DouyinApiException {
+      // 拿不到时保持为空，由调用方给出可操作的提示。
+    }
+    return _selfUid;
+  }
+
   /// 解析作者的数字 user_id；关注接口只接受 user_id，不接受 sec_uid。
   Future<String> resolveUserId(String secUid) => _resolveUserId(secUid);
 

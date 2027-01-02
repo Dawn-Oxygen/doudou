@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,6 +9,7 @@ import '../models/danmaku.dart';
 import '../models/im_models.dart';
 import '../models/video_post.dart';
 import '../services/douyin_im_api.dart';
+import '../services/im_media_picker.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -34,9 +36,12 @@ Future<void> showImChatScreen(
 }
 
 class ImChatScreen extends StatefulWidget {
-  const ImChatScreen({super.key, required this.conversation});
+  const ImChatScreen({super.key, required this.conversation, this.mediaPicker});
 
   final ImConversation conversation;
+
+  /// 测试可注入的媒体选择器；默认使用系统文件选择器。
+  final ImMediaPicker? mediaPicker;
 
   @override
   State<ImChatScreen> createState() => _ImChatScreenState();
@@ -47,6 +52,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
   final _scroll = ScrollController();
   final _focus = FocusNode();
   final _messages = <ImMessage>[];
+  final Map<String, Uint8List> _localMedia = <String, Uint8List>{};
   late ImConversation _conversation = widget.conversation;
   VideoAuthor? _peer;
   String _selfAvatar = '';
@@ -402,6 +408,195 @@ class _ImChatScreenState extends State<ImChatScreen> {
       },
       send: (controller) => controller.im.sendText(text, _conversation),
     );
+  }
+
+  /// 选择并发送图片 / 视频私信（先上传到 ImageX/VOD，再以消息类型 27 / 30 发送）。
+  Future<void> _showMediaSheet() async {
+    if (_sending) return;
+    final kind = await showModalBottomSheet<ImMediaKind>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const ValueKey('im_media_pick_image'),
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('发送图片'),
+              subtitle: const Text('支持 JPG / PNG / GIF / WebP'),
+              onTap: () => Navigator.pop(sheetContext, ImMediaKind.image),
+            ),
+            ListTile(
+              key: const ValueKey('im_media_pick_video'),
+              leading: const Icon(Icons.videocam_outlined),
+              title: const Text('发送视频'),
+              subtitle: const Text('发送前需要选择一张封面图'),
+              onTap: () => Navigator.pop(sheetContext, ImMediaKind.video),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (kind == null || !mounted) return;
+    final picker = widget.mediaPicker ?? pickImMedia;
+    PickedImMedia? picked;
+    try {
+      picked = await picker(kind);
+    } catch (_) {
+      if (mounted) showAppSnackBar(context, '读取文件失败，请重试');
+      return;
+    }
+    if (picked == null || picked.bytes.isEmpty || !mounted) return;
+    final media = picked;
+    if (kind == ImMediaKind.image) {
+      if (media.bytes.length > 20 * 1024 * 1024) {
+        showAppSnackBar(context, '图片超过 20MB，暂不支持发送');
+        return;
+      }
+      await _sendMediaMessage(
+        type: 27,
+        content: <String, Object?>{
+          'aweType': 2702,
+          'cover_width': 0,
+          'cover_height': 0,
+        },
+        localPreview: media.bytes,
+        send: (controller) => controller.im.sendImage(
+          _conversation,
+          media.bytes,
+          fileName: media.name,
+        ),
+      );
+      return;
+    }
+    if (media.bytes.length > 200 * 1024 * 1024) {
+      showAppSnackBar(context, '视频超过 200MB，暂不支持发送');
+      return;
+    }
+    final cover = await _pickVideoCover(picker);
+    if (cover == null || cover.bytes.isEmpty || !mounted) return;
+    await _sendMediaMessage(
+      type: 30,
+      content: <String, Object?>{
+        'aweType': 800,
+        'itemId': '',
+        'cover_url': '',
+        'content_title': '',
+      },
+      localPreview: cover.bytes,
+      send: (controller) => controller.im.sendVideo(
+        _conversation,
+        media.bytes,
+        coverBytes: cover.bytes,
+        fileName: media.name,
+        coverName: cover.name,
+      ),
+    );
+  }
+
+  Future<PickedImMedia?> _pickVideoCover(ImMediaPicker picker) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.videocam_outlined),
+        title: const Text('选择视频封面'),
+        content: const Text('抖音 PC 端发送视频消息需要一张封面图，请从相册选择图片作为封面。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('im_video_cover_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('选择封面'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return null;
+    try {
+      return await picker(ImMediaKind.image);
+    } catch (_) {
+      if (mounted) showAppSnackBar(context, '读取封面图片失败，请重试');
+      return null;
+    }
+  }
+
+  Future<void> _sendMediaMessage({
+    required int type,
+    required Map<String, Object?> content,
+    required Uint8List localPreview,
+    required Future<BigInt> Function(AppController controller) send,
+  }) async {
+    final controller = AppScope.of(context);
+    final clientId = 'local_${DateTime.now().microsecondsSinceEpoch}';
+    final optimistic = ImMessage(
+      serverId: BigInt.zero,
+      type: type,
+      sender: controller.im.myUid,
+      createdMs: DateTime.now().millisecondsSinceEpoch,
+      content: jsonEncode(content),
+      clientId: clientId,
+    );
+    setState(() {
+      _sending = true;
+      _emojiOpen = false;
+      _localMedia[clientId] = localPreview;
+      _messages.insert(0, optimistic);
+    });
+    _scrollToLatest();
+    try {
+      try {
+        final fresh = await controller.im.refresh(_conversation);
+        _conversation = fresh.copyWith(
+          lastMessage: _conversation.lastMessage,
+          remark: _conversation.remark,
+          peerSecUid: _conversation.peerSecUid,
+        );
+      } catch (_) {
+        // 刷新票据失败不阻断发送：发送接口会从初始化接口补取票据。
+      }
+      final serverId = await send(controller);
+      if (!mounted) return;
+      final index = _messages.indexWhere(
+        (message) => message.clientId == clientId,
+      );
+      if (index >= 0) {
+        final sent = _messages[index];
+        setState(() {
+          _messages[index] = ImMessage(
+            serverId: serverId,
+            type: sent.type,
+            sender: sent.sender,
+            createdMs: sent.createdMs,
+            content: sent.content,
+            clientId: sent.clientId,
+          );
+        });
+      }
+    } on DouyinImException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _messages.removeWhere((message) => message.clientId == clientId);
+        _localMedia.remove(clientId);
+      });
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '发送失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _messages.removeWhere((message) => message.clientId == clientId);
+        _localMedia.remove(clientId);
+      });
+      showAppSnackBar(context, '发送失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   /// 动态表情（续火花等）不是文字，点按后直接以表情消息发送。
@@ -818,6 +1013,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
               peerAvatar: _avatar,
               selfAvatar: _selfAvatar,
               emojis: _emojiUrls,
+              localBytes: _localMedia[message.clientId],
               onOpenVideo: (itemId) => _openVideo(context, itemId),
               showReadReceipt: index == newestMineIndex,
             ),
@@ -870,6 +1066,14 @@ class _ImChatScreenState extends State<ImChatScreen> {
                         ),
                       ),
                     ),
+                  ),
+                  IconButton(
+                    key: const ValueKey('im_media_button'),
+                    onPressed: _sending ? null : _showMediaSheet,
+                    tooltip: '发送图片或视频',
+                    visualDensity: VisualDensity.compact,
+                    color: colors.onSurfaceVariant,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
                   ),
                   IconButton(
                     key: const ValueKey('im_emoji_sticker_button'),
@@ -996,6 +1200,7 @@ class _MessageBubble extends StatelessWidget {
     required this.selfAvatar,
     required this.emojis,
     required this.onOpenVideo,
+    this.localBytes,
     this.showReadReceipt = false,
   });
 
@@ -1006,6 +1211,9 @@ class _MessageBubble extends StatelessWidget {
   final String selfAvatar;
   final Map<String, String> emojis;
   final ValueChanged<String> onOpenVideo;
+
+  /// 刚选中、正在上传的图片或视频封面本地预览。
+  final Uint8List? localBytes;
   final bool showReadReceipt;
 
   @override
@@ -1063,7 +1271,18 @@ class _MessageBubble extends StatelessWidget {
               ),
       ImImageBody(:final url) =>
         url.isEmpty
-            ? Text('[图片]', style: TextStyle(color: textColor))
+            ? (localBytes != null
+                  ? ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.radiusMedium,
+                      ),
+                      child: Image.memory(
+                        localBytes!,
+                        width: 190,
+                        fit: BoxFit.cover,
+                      ),
+                    )
+                  : Text('[图片]', style: TextStyle(color: textColor)))
             : ClipRRect(
                 borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                 child: Image.network(
@@ -1086,13 +1305,29 @@ class _MessageBubble extends StatelessWidget {
                 borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
                 child: AspectRatio(
                   aspectRatio: 4 / 3,
-                  child: cover.isEmpty
-                      ? ColoredBox(color: colors.surfaceContainerHighest)
-                      : Image.network(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (cover.isNotEmpty)
+                        Image.network(
                           cover,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          errorBuilder: (_, _, _) =>
+                              ColoredBox(color: colors.surfaceContainerHighest),
+                        )
+                      else if (localBytes != null)
+                        Image.memory(localBytes!, fit: BoxFit.cover)
+                      else
+                        ColoredBox(color: colors.surfaceContainerHighest),
+                      Center(
+                        child: Icon(
+                          Icons.play_circle_fill_rounded,
+                          size: 42,
+                          color: AppTheme.onOverlay.withValues(alpha: .9),
                         ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               if (title.isNotEmpty) ...[

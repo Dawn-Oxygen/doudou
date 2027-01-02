@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/im_models.dart';
 import '../models/video_post.dart';
+import 'douyin_im_media.dart';
 import 'douyin_web_api.dart';
 
 /// 抖音网页私信接口异常。
@@ -457,6 +458,35 @@ class DouyinImApi {
       conversation,
       msgType: 5,
     );
+  }
+
+  /// 发送图片私信：上传到 ImageX 后以消息类型 27 发送（aweType 2702，GIF 为 2703）。
+  Future<BigInt> sendImage(
+    ImConversation conversation,
+    Uint8List bytes, {
+    String fileName = 'image.jpg',
+  }) async {
+    final uploader = DouyinImMediaUploader(_web, client: _client);
+    final content = await uploader.uploadImage(bytes, fileName: fileName);
+    return _sendContent(jsonEncode(content), conversation, msgType: 27);
+  }
+
+  /// 发送视频私信：视频与封面图上传后以消息类型 30 发送。
+  Future<BigInt> sendVideo(
+    ImConversation conversation,
+    Uint8List videoBytes, {
+    required Uint8List coverBytes,
+    String fileName = 'video.mp4',
+    String coverName = 'cover.jpg',
+  }) async {
+    final uploader = DouyinImMediaUploader(_web, client: _client);
+    final content = await uploader.uploadVideo(
+      videoBytes,
+      coverBytes: coverBytes,
+      fileName: fileName,
+      coverName: coverName,
+    );
+    return _sendContent(jsonEncode(content), conversation, msgType: 30);
   }
 
   /// 转发作品为私信卡片：视频用消息类型 8（`aweType=800`），图文用 77。

@@ -407,6 +407,99 @@ async function handleMedia(req, res, url) {
   stream.pipe(res);
 }
 
+// 私信媒体上传代理：VOD 网关（签名在客户端生成，这里只做透明转发）与 TOS 字节上传。
+async function handleVodProxy(req, res) {
+  const headers = {};
+  for (const name of [
+    'content-type',
+    'accept',
+    'authorization',
+    'x-amz-date',
+    'x-amz-security-token',
+    'x-amz-content-sha256',
+  ]) {
+    if (req.headers[name]) headers[name] = req.headers[name];
+  }
+  headers['user-agent'] = UA;
+  headers['accept-language'] = 'zh-CN';
+  headers['origin'] = 'https://www.douyin.com';
+  headers['referer'] = 'https://www.douyin.com/';
+  const body =
+    req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+  const target = `https://vod.bytedanceapi.com${req.url.slice('/vod'.length) || '/'}`;
+  const upstream = await fetch(target, {
+    method: req.method,
+    headers,
+    body,
+    signal: AbortSignal.timeout(120000),
+  });
+  cors(res);
+  res.writeHead(upstream.status, {
+    'content-type':
+      upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  if (req.method === 'HEAD' || !upstream.body) {
+    res.end();
+    return;
+  }
+  Readable.fromWeb(upstream.body).pipe(res);
+}
+
+async function handleTosProxy(req, res, url) {
+  const rest = url.pathname.slice('/tos/'.length);
+  const slash = rest.indexOf('/');
+  const host = slash > 0 ? rest.slice(0, slash) : rest;
+  if (
+    !/^[a-z0-9.-]+\.(bytedance\.com|volces\.com|volccdn\.com|byte\.com|tosv\.com)$/i.test(
+      host,
+    )
+  ) {
+    json(res, 400, { error: '上传目标域名不在允许范围内' });
+    return;
+  }
+  const pathAndQuery = `${slash > 0 ? rest.slice(slash) : '/'}${url.search}`;
+  const headers = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    const lower = name.toLowerCase();
+    if (
+      lower === 'content-type' ||
+      lower === 'accept' ||
+      lower === 'authorization' ||
+      lower === 'x-storage-u' ||
+      lower === 'content-crc32' ||
+      lower.startsWith('x-tos-') ||
+      lower === 'x-original-upload' ||
+      lower.startsWith('x-upload-')
+    ) {
+      headers[name] = value;
+    }
+  }
+  headers['user-agent'] = UA;
+  headers['accept-language'] = 'zh-CN';
+  headers['origin'] = 'https://www.douyin.com';
+  headers['referer'] = 'https://www.douyin.com/';
+  const body =
+    req.method === 'GET' || req.method === 'HEAD' ? undefined : await readBody(req);
+  const upstream = await fetch(`https://${host}${pathAndQuery}`, {
+    method: req.method,
+    headers,
+    body,
+    signal: AbortSignal.timeout(120000),
+  });
+  cors(res);
+  res.writeHead(upstream.status, {
+    'content-type':
+      upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  if (req.method === 'HEAD' || !upstream.body) {
+    res.end();
+    return;
+  }
+  Readable.fromWeb(upstream.body).pipe(res);
+}
+
 async function handleApi(
   req,
   res,
@@ -690,6 +783,14 @@ async function handle(req, res) {
       await handleMedia(req, res, url);
       return;
     }
+    if (url.pathname.startsWith('/vod/')) {
+      await handleVodProxy(req, res);
+      return;
+    }
+    if (url.pathname.startsWith('/tos/')) {
+      await handleTosProxy(req, res, url);
+      return;
+    }
     if (url.pathname.startsWith('/hj/')) {
       // 写入接口在独立写入域 www-hj.douyin.com 上执行。
       await handleApi(req, res, url, 'https://www-hj.douyin.com', '/hj'.length);
@@ -720,6 +821,8 @@ async function handle(req, res) {
       url.pathname.startsWith('/imapi/') ||
       url.pathname.startsWith('/live/') ||
       url.pathname.startsWith('/passport/') ||
+      url.pathname.startsWith('/vod/') ||
+      url.pathname.startsWith('/tos/') ||
       url.pathname === '/resolve'
     ) {
       json(res, 502, { error: `proxy error: ${error.message}` });
