@@ -106,6 +106,16 @@ Future<void> _revealIn(
   expect(tester.takeException(), isNull);
 }
 
+/// 点按控件中心；极端字号下单个设置项可能高过视口，则点按其可见区域中心。
+Future<void> _tapVisible(WidgetTester tester, Finder target) async {
+  final rect = tester.getRect(target);
+  final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+  final top = rect.top.clamp(0.0, size.height);
+  final bottom = rect.bottom.clamp(0.0, size.height);
+  final y = bottom > top ? (top + bottom) / 2 : size.height / 2;
+  await tester.tapAt(Offset(rect.center.dx, y));
+}
+
 Future<void> _openCategory(WidgetTester tester, String category) async {
   if (!_isWide(tester) && find.byType(BackButton).evaluate().isNotEmpty) {
     await tester.pageBack();
@@ -126,7 +136,7 @@ Future<void> _tapSetting(
   await _openCategory(tester, category);
   final target = find.byKey(ValueKey(key));
   await _revealIn(tester, _detailScrollable(category), target);
-  await tester.tap(target);
+  await _tapVisible(tester, target);
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
 }
@@ -739,6 +749,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings_cookie_login')), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('全部设置分类统一采用 M3 分组卡片', (tester) async {
+    await _pumpSettings(tester);
+    for (final category in SettingsCategory.values) {
+      await _openCategory(tester, category.name);
+      expect(
+        find.byType(SurfaceCard),
+        findsWidgets,
+        reason: '${category.name} 缺少分组卡片',
+      );
+    }
   });
 
   testWidgets('清理与维护分类提供导入作品入口', (tester) async {
