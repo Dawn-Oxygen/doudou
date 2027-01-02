@@ -94,8 +94,10 @@ class AppController extends ChangeNotifier {
   final Map<String, bool> _mutedOverrides = <String, bool>{};
   final Map<String, bool> _pinnedOverrides = <String, bool>{};
   final List<VideoPost> _history = <VideoPost>[];
+  final List<VideoPost> _watchLater = <VideoPost>[];
   final List<String> _searchHistory = <String>[];
   static const _historyLimit = 100;
+  static const _watchLaterLimit = 200;
   static const _searchHistoryLimit = 10;
   static const _progressLimit = 200;
   TrendingBoard _trendingBoard = TrendingBoard.empty;
@@ -165,6 +167,7 @@ class AppController extends ChangeNotifier {
   ThemeMode get themeMode => themeModeNotifier.value;
   String? get interactionError => _interactionError;
   List<VideoPost> get historyPosts => List.unmodifiable(_history);
+  List<VideoPost> get watchLaterPosts => List.unmodifiable(_watchLater);
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
   bool get hasHistory => _history.isNotEmpty;
   Set<String> get hiddenPosts => Set.unmodifiable(_hiddenPosts);
@@ -266,6 +269,7 @@ class AppController extends ChangeNotifier {
     _mutedOverrides.addAll(_readBoolMap(preferences, 'im_muted_overrides'));
     _pinnedOverrides.addAll(_readBoolMap(preferences, 'im_pinned_overrides'));
     _history.addAll(_readPosts(preferences, 'history_posts'));
+    _watchLater.addAll(_readPosts(preferences, 'watch_later_posts'));
     _searchHistory.addAll(
       preferences.getStringList('search_history') ?? const [],
     );
@@ -556,6 +560,40 @@ class AppController extends ChangeNotifier {
     _history.clear();
     notifyListeners();
     await _preferences?.remove('history_posts');
+  }
+
+  /// 稍后再看：纯本地队列， Newest 在前，不与服务端同步。
+  Future<void> toggleWatchLater(VideoPost post) async {
+    if (post.id.isEmpty) return;
+    final exists = _watchLater.any((item) => item.id == post.id);
+    if (exists) {
+      _watchLater.removeWhere((item) => item.id == post.id);
+    } else {
+      _watchLater.insert(0, post);
+      if (_watchLater.length > _watchLaterLimit) {
+        _watchLater.removeRange(_watchLaterLimit, _watchLater.length);
+      }
+    }
+    notifyListeners();
+    await _persistPosts('watch_later_posts', _watchLater);
+  }
+
+  bool isWatchLater(String postId) =>
+      _watchLater.any((item) => item.id == postId);
+
+  Future<void> removeWatchLater(String postId) async {
+    final before = _watchLater.length;
+    _watchLater.removeWhere((item) => item.id == postId);
+    if (_watchLater.length == before) return;
+    notifyListeners();
+    await _persistPosts('watch_later_posts', _watchLater);
+  }
+
+  Future<void> clearWatchLater() async {
+    if (_watchLater.isEmpty) return;
+    _watchLater.clear();
+    notifyListeners();
+    await _preferences?.remove('watch_later_posts');
   }
 
   Future<void> rememberSearch(String keyword) async {

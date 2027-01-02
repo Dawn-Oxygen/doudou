@@ -153,7 +153,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final tabHeight = 26 + scaledTabFontSize * (tabLabelStyle?.height ?? 1.4);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final contentWidth = screenWidth > 840 ? 840.0 : screenWidth;
-    final scrollableTabs = (scaledTabFontSize * 2 + 32) * 4 > contentWidth;
+    final scrollableTabs = (scaledTabFontSize * 2 + 32) * 5 > contentWidth;
     final tabBar = TabBar(
       isScrollable: scrollableTabs,
       tabAlignment: scrollableTabs ? TabAlignment.center : TabAlignment.fill,
@@ -164,10 +164,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         Tab(height: tabHeight, text: '喜欢'),
         Tab(height: tabHeight, text: '收藏'),
         Tab(height: tabHeight, text: '历史'),
+        Tab(height: tabHeight, text: '稍后'),
       ],
     );
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Scaffold(
         appBar: AppBar(
           title: const AppLogo(),
@@ -406,6 +407,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     )
                   else
                     _HistoryTab(posts: history),
+                  const _WatchLaterTab(),
                 ],
               ),
             ),
@@ -696,6 +698,100 @@ class _HistoryTab extends StatelessWidget {
       ),
     );
     if (confirmed == true) await controller.clearHistory();
+  }
+}
+
+/// 稍后再看：纯本地队列，支持单条移除与一键清空。
+class _WatchLaterTab extends StatelessWidget {
+  const _WatchLaterTab();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = AppScope.of(context);
+    final posts = controller.watchLaterPosts;
+    return CustomScrollView(
+      primary: true,
+      slivers: [
+        SliverOverlapInjector(
+          handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+        ),
+        if (posts.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.watch_later_outlined,
+                      size: 44,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '把作品加入稍后再看，会保存在本机这里',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '稍后再看 ${posts.length} 条',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _clearWatchLater(context, controller),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('清空'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _ProfilePostGridSliver(posts: posts),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _clearWatchLater(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('清空稍后再看'),
+        content: const Text('只会清除本机的稍后再看列表，不影响抖音账号。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await controller.clearWatchLater();
   }
 }
 

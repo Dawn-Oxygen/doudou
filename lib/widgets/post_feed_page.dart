@@ -741,6 +741,27 @@ class _PostActions extends StatelessWidget {
                   unawaited(_collectToFolder(context));
                 },
               ),
+              Builder(
+                builder: (sheetContext) {
+                  final saved = AppScope.of(sheetContext).isWatchLater(post.id);
+                  return ListTile(
+                    key: const ValueKey('post_more_watch_later'),
+                    leading: Icon(
+                      saved
+                          ? Icons.watch_later_rounded
+                          : Icons.watch_later_outlined,
+                    ),
+                    title: Text(saved ? '从稍后再看移除' : '加入稍后再看'),
+                    subtitle: const Text('保存在本机，随时到「我的-稍后」接着看'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(
+                        AppScope.of(sheetContext).toggleWatchLater(post),
+                      );
+                    },
+                  );
+                },
+              ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.visibility_off_outlined),

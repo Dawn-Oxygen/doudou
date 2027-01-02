@@ -220,6 +220,48 @@ void main() {
     expect(controller.historyPosts.last.id, 'p5');
   });
 
+  test('稍后再看支持加入移除与清空', () async {
+    final controller = _controller();
+    addTearDown(controller.dispose);
+
+    expect(controller.isWatchLater('a'), isFalse);
+    await controller.toggleWatchLater(_post('a'));
+    await controller.toggleWatchLater(_post('b'));
+    // a 已在列表：再次 toggle 先移除、再 toggle 重新加入并置顶。
+    await controller.toggleWatchLater(_post('a'));
+    await controller.toggleWatchLater(_post('a'));
+
+    expect(controller.watchLaterPosts.map((post) => post.id), ['a', 'b']);
+    expect(controller.isWatchLater('b'), isTrue);
+
+    await controller.removeWatchLater('b');
+    expect(controller.watchLaterPosts.map((post) => post.id), ['a']);
+    expect(controller.isWatchLater('b'), isFalse);
+
+    await controller.clearWatchLater();
+    expect(controller.watchLaterPosts, isEmpty);
+    expect(controller.isWatchLater('a'), isFalse);
+  });
+
+  test('稍后再看跨启动持久化', () async {
+    SharedPreferences.setMockInitialValues({});
+    final first = AppController();
+    await first.init();
+    await first.toggleWatchLater(_post('keep'));
+    first.dispose();
+
+    SharedPreferences.setMockInitialValues({
+      'watch_later_posts': jsonEncode([
+        {..._post('keep').toJson()},
+      ]),
+    });
+    final second = AppController();
+    await second.init();
+    addTearDown(second.dispose);
+    expect(second.watchLaterPosts.map((post) => post.id), ['keep']);
+    expect(second.isWatchLater('keep'), isTrue);
+  });
+
   test('启动清除遗留本机互动与本地收藏夹键且不恢复状态', () async {
     SharedPreferences.setMockInitialValues({
       'liked_posts': <String>['a'],
