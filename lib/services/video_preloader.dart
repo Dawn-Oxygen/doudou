@@ -48,8 +48,8 @@ class _PreloadEntry {
 class VideoPreloader {
   VideoPreloader({
     required this.api,
-    this.ahead = 2,
-    this.primeDuration = const Duration(milliseconds: 700),
+    this.ahead = 3,
+    this.primeDuration = const Duration(milliseconds: 1000),
     this.initTimeout = const Duration(seconds: 15),
   }) : assert(ahead >= 0);
 
