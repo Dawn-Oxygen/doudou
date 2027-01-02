@@ -568,6 +568,8 @@ class _HomeScreenState extends State<HomeScreen> {
         : colors.surfaceContainerHigh;
     final iconColor = overlay ? AppTheme.onOverlay : colors.onSurfaceVariant;
     final watermark = controller.preferences.homeLayout == HomeLayout.waterfall;
+    // 极窄屏（如 320dp）顶栏两侧按钮已占去大部分宽度，隐藏选中勾选图标避免与右侧重叠。
+    final compactHeader = MediaQuery.sizeOf(context).width < 340;
     final buttonStyle = IconButton.styleFrom(
       backgroundColor: pillColor,
       foregroundColor: iconColor,
@@ -616,40 +618,57 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           Listener(
             onPointerDown: _handleRecommendPointerDown,
-            child: Material(
-              color: pillColor,
-              clipBehavior: Clip.antiAlias,
-              shape: StadiumBorder(
-                side: BorderSide(
-                  color: overlay
-                      ? AppTheme.overlayOutline
-                      : colors.outlineVariant,
+            // 按 M3 分段按钮规范：1dp 外框 + 分段分隔线、选中段用 secondary container
+            // 底色与 on-secondary-container 内容并带勾选图标；瀑布流走主题默认，
+            // 视频遮罩上改用深色方案色板（透底 + 白色外框/未选文字）。
+            child: SegmentedButton<bool>(
+              segments: [
+                const ButtonSegment(value: true, label: Text('关注')),
+                ButtonSegment(
+                  value: false,
+                  label: Text('推荐', key: _recommendTabKey),
                 ),
-              ),
-              child: SegmentedButton<bool>(
-                segments: [
-                  const ButtonSegment(value: true, label: Text('关注')),
-                  ButtonSegment(
-                    value: false,
-                    label: Text('推荐', key: _recommendTabKey),
-                  ),
-                ],
-                selected: {_followingTab},
-                showSelectedIcon: false,
-                onSelectionChanged: (selection) => _switchTab(selection.first),
-                style: SegmentedButton.styleFrom(
-                  backgroundColor: AppTheme.transparent,
-                  foregroundColor: overlay
-                      ? AppTheme.onOverlayVariant
-                      : colors.onSurfaceVariant,
-                  selectedBackgroundColor: accent.primary,
-                  selectedForegroundColor: accent.onPrimary,
-                  side: BorderSide.none,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  visualDensity: VisualDensity.compact,
-                  textStyle: theme.textTheme.labelLarge,
-                ),
-              ),
+              ],
+              selected: {_followingTab},
+              showSelectedIcon: !compactHeader,
+              onSelectionChanged: (selection) => _switchTab(selection.first),
+              style: overlay
+                  ? ButtonStyle(
+                      minimumSize: const WidgetStatePropertyAll(Size(48, 40)),
+                      padding: const WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      shape: const WidgetStatePropertyAll(StadiumBorder()),
+                      side: WidgetStatePropertyAll(
+                        BorderSide(
+                          color: AppTheme.onOverlay.withValues(alpha: .38),
+                        ),
+                      ),
+                      backgroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? accent.secondaryContainer
+                            : AppTheme.transparent,
+                      ),
+                      foregroundColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? accent.onSecondaryContainer
+                            : AppTheme.onOverlayVariant,
+                      ),
+                      iconColor: WidgetStateProperty.resolveWith(
+                        (states) => states.contains(WidgetState.selected)
+                            ? accent.onSecondaryContainer
+                            : AppTheme.onOverlayVariant,
+                      ),
+                      textStyle: WidgetStatePropertyAll(
+                        theme.textTheme.labelLarge,
+                      ),
+                    )
+                  : const ButtonStyle(
+                      // 与 M3 分段按钮的紧凑内边距对齐，320 窄屏下仍能容下选中勾选图标。
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
             ),
           ),
           Positioned(

@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/import_video_sheet.dart';
 import '../widgets/login_sheet.dart';
+import '../widgets/ui_kit.dart';
 
 /// 宽屏下设置采用左右分栏（参考 PiliPlus 的 SettingLayout）。
 const double _wideLayoutMinWidth = 840;
@@ -15,6 +16,39 @@ const double _wideLayoutMinWidth = 840;
 Future<void> showSettingsScreen(BuildContext context) {
   return Navigator.of(context)
       .push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
+}
+
+/// 设置页输入框统一采用 M3 outlined text field：透明填充 + 1dp 描边 + 4dp 圆角，
+/// 聚焦时描边变为 2dp primary，避免大面积灰底填充在列表里显得突兀。
+InputDecoration _settingsFieldDecoration(
+  BuildContext context, {
+  required String labelText,
+  String? hintText,
+  Widget? prefixIcon,
+  String? helperText,
+  int? helperMaxLines,
+}) {
+  final colors = Theme.of(context).colorScheme;
+  OutlineInputBorder outline({Color? color, double width = 1}) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppTheme.radiusXSmall),
+      borderSide: BorderSide(color: color ?? colors.outline, width: width),
+    );
+  }
+
+  return InputDecoration(
+    filled: false,
+    labelText: labelText,
+    hintText: hintText,
+    prefixIcon: prefixIcon,
+    helperText: helperText,
+    helperMaxLines: helperMaxLines,
+    border: outline(),
+    enabledBorder: outline(),
+    focusedBorder: outline(color: colors.primary, width: 2),
+    errorBorder: outline(color: colors.error),
+    focusedErrorBorder: outline(color: colors.error, width: 2),
+  );
 }
 
 /// 设置分类：主页只展示分类入口，具体设置项放在二级页。
@@ -1022,85 +1056,153 @@ class _SettingsDetailState extends State<_SettingsDetail> {
     final subtitleStyle = theme.textTheme.bodyMedium!.copyWith(
       color: colors.onSurfaceVariant,
     );
+    Widget card(Widget child) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: SurfaceCard(padding: EdgeInsets.zero, child: child),
+    );
+    Widget insetDivider() => Divider(
+      height: 1,
+      thickness: 1,
+      indent: 16,
+      endIndent: 16,
+      color: colors.outlineVariant,
+    );
+
     return [
-      ListTile(
-        leading: Icon(
-          controller.hasCookie
-              ? Icons.lock_open_rounded
-              : Icons.lock_outline_rounded,
-          color: controller.hasCookie ? colors.primary : null,
-        ),
-        title: Text(
-          controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
-          style: theme.textTheme.bodyLarge,
-        ),
-        subtitle: Text(
-          '登录后可读取私信、通知、搜索结果，并同步点赞 / 收藏 / 关注。Cookie 仅保存在本机。',
-          style: subtitleStyle,
-        ),
-      ),
-      _SettingActionItem(
-        key: const ValueKey('settings_scan_login'),
-        icon: Icons.qr_code_2_rounded,
-        title: controller.hasCookie ? '重新扫码登录' : '扫码登录',
-        subtitle: '使用抖音 App 扫码，最省事；登录 Cookie 只保存在本机。',
-        onTap: () => showLoginSheet(context),
-      ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-        child: TextField(
-          controller: _cookieController,
-          minLines: 1,
-          maxLines: 3,
-          decoration: const InputDecoration(
-            labelText: '抖音 Cookie',
-            hintText: 'ttwid=...; sessionid=...; msToken=...',
-            prefixIcon: Icon(Icons.key_rounded),
-            helperText: '不要使用来源不明的 Cookie，也不要提交给不可信的代理。',
-            helperMaxLines: 2,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: SurfaceCard(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: controller.hasCookie
+                      ? colors.secondaryContainer
+                      : colors.surfaceContainerHighest,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  controller.hasCookie
+                      ? Icons.lock_open_rounded
+                      : Icons.lock_outline_rounded,
+                  size: 22,
+                  color: controller.hasCookie
+                      ? colors.onSecondaryContainer
+                      : colors.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      controller.hasCookie ? '已使用 Cookie 登录' : '当前为匿名会话',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '登录后可读取私信、通知、搜索结果，并同步点赞 / 收藏 / 关注。Cookie 仅保存在本机。',
+                      style: subtitleStyle,
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
-      if (_cookieError != null)
-        _bannerPadding(_StatusBanner(text: _cookieError!, error: true)),
-      if (_cookieSuccess != null)
-        _bannerPadding(_StatusBanner(text: _cookieSuccess!, error: false)),
-      _SettingActionItem(
-        key: const ValueKey('settings_cookie_login'),
-        icon: Icons.login_rounded,
-        title: controller.busy ? '正在验证…' : 'Cookie 登录',
-        subtitle: '验证并保存上面的 Cookie，也可粘贴从浏览器复制的内容。',
-        onTap: controller.busy ? null : _loginWithCookie,
-        trailing: controller.busy
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : null,
-      ),
-      if (controller.inAppPageBridge != null)
-        _SettingActionItem(
-          key: const ValueKey('settings_webview_login'),
-          icon: Icons.public_rounded,
-          title: _webviewBusy ? '正在打开抖音网页…' : '抖音网页登录与验证',
-          subtitle: 'App 内点赞、收藏、评论通过内置抖音网页签名；登录或滑块验证可在此完成。',
-          onTap: _webviewBusy ? null : _openWebViewLogin,
-          trailing: _webviewBusy
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : null,
+      card(
+        Column(
+          children: [
+            _SettingActionItem(
+              key: const ValueKey('settings_scan_login'),
+              icon: Icons.qr_code_2_rounded,
+              title: controller.hasCookie ? '重新扫码登录' : '扫码登录',
+              subtitle: '使用抖音 App 扫码，最省事；登录 Cookie 只保存在本机。',
+              onTap: () => showLoginSheet(context),
+            ),
+            if (controller.inAppPageBridge != null) ...[
+              insetDivider(),
+              _SettingActionItem(
+                key: const ValueKey('settings_webview_login'),
+                icon: Icons.public_rounded,
+                title: _webviewBusy ? '正在打开抖音网页…' : '抖音网页登录与验证',
+                subtitle: 'App 内点赞、收藏、评论通过内置抖音网页签名；登录或滑块验证可在此完成。',
+                onTap: _webviewBusy ? null : _openWebViewLogin,
+                trailing: _webviewBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+              ),
+            ],
+          ],
         ),
+      ),
+      card(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: TextField(
+                key: const ValueKey('settings_cookie_field'),
+                controller: _cookieController,
+                minLines: 1,
+                maxLines: 3,
+                decoration: _settingsFieldDecoration(
+                  context,
+                  labelText: '抖音 Cookie',
+                  hintText: 'ttwid=...; sessionid=...; msToken=...',
+                  prefixIcon: const Icon(Icons.key_rounded),
+                  helperText: '不要使用来源不明的 Cookie，也不要提交给不可信的代理。',
+                  helperMaxLines: 2,
+                ),
+              ),
+            ),
+            if (_cookieError != null)
+              _bannerPadding(_StatusBanner(text: _cookieError!, error: true)),
+            if (_cookieSuccess != null)
+              _bannerPadding(
+                _StatusBanner(text: _cookieSuccess!, error: false),
+              ),
+            const SizedBox(height: 8),
+            insetDivider(),
+            _SettingActionItem(
+              key: const ValueKey('settings_cookie_login'),
+              icon: Icons.login_rounded,
+              title: controller.busy ? '正在验证…' : 'Cookie 登录',
+              subtitle: '验证并保存上面的 Cookie，也可粘贴从浏览器复制的内容。',
+              onTap: controller.busy ? null : _loginWithCookie,
+              trailing: controller.busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+            ),
+          ],
+        ),
+      ),
       if (controller.hasCookie)
-        _SettingActionItem(
-          key: const ValueKey('settings_logout'),
-          icon: Icons.logout_rounded,
-          title: '退出登录',
-          subtitle: '清除本机保存的 Cookie，恢复匿名会话。',
-          onTap: controller.busy ? null : _logout,
+        card(
+          _SettingActionItem(
+            key: const ValueKey('settings_logout'),
+            icon: Icons.logout_rounded,
+            title: '退出登录',
+            subtitle: '清除本机保存的 Cookie，恢复匿名会话。',
+            onTap: controller.busy ? null : _logout,
+          ),
         ),
     ];
   }
@@ -1123,10 +1225,11 @@ class _SettingsDetailState extends State<_SettingsDetail> {
         child: TextField(
           controller: _baseUrlController,
           keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
+          decoration: _settingsFieldDecoration(
+            context,
             labelText: '接口地址',
             hintText: DouyinWebApi.defaultBaseUrl,
-            prefixIcon: Icon(Icons.link_rounded),
+            prefixIcon: const Icon(Icons.link_rounded),
             helperText:
                 '默认直连抖音。Web 端需填写自建代理：转发 /aweme/v1/web/*、'
                 '/ttwid/union/register/、/webid 与 /media?url=（注入抖音 Referer）。',

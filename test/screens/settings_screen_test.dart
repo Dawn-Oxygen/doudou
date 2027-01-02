@@ -6,6 +6,7 @@ import 'package:doudou/screens/settings_screen.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/theme/app_theme.dart';
+import 'package:doudou/widgets/ui_kit.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -719,6 +720,25 @@ void main() {
       expect(controller.preferences.autoPlayNext, isFalse);
       await _expectStoredPreferences(controller.preferences);
     });
+  });
+
+  testWidgets('账号与登录采用 M3 分组卡片与描边输入框，窄屏大字号不溢出', (tester) async {
+    await _pumpSettings(tester, size: const Size(320, 640), systemTextScale: 2);
+    await _openCategory(tester, 'account');
+
+    expect(find.byType(SurfaceCard), findsAtLeastNWidgets(2));
+    final fieldFinder = find.byKey(const ValueKey('settings_cookie_field'));
+    await _revealIn(tester, _detailScrollable('account'), fieldFinder);
+    final field = tester.widget<TextField>(fieldFinder);
+    expect(field.decoration?.filled, isFalse);
+    expect(field.decoration?.enabledBorder, isA<OutlineInputBorder>());
+    final border = field.decoration!.enabledBorder! as OutlineInputBorder;
+    expect(border.borderRadius, BorderRadius.circular(AppTheme.radiusXSmall));
+
+    await tester.enterText(fieldFinder, 'sessionid=test');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings_cookie_login')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('清理与维护分类提供导入作品入口', (tester) async {

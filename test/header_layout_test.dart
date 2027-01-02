@@ -1,6 +1,7 @@
 import 'package:doudou/screens/home_screen.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
+import 'package:doudou/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -36,6 +37,52 @@ void main() {
     expect(search.dx, greaterThan(screenWidth - 80));
     expect(segments.center.dx, closeTo(screenWidth / 2, 1));
     expect(find.byIcon(Icons.tune_rounded), findsNothing);
+  });
+
+  testWidgets('首页分段按钮使用 M3 轮廓、secondaryContainer 选中态与勾选图标', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    SharedPreferences.setMockInitialValues({});
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+    );
+    await controller.init();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pump();
+
+    final button = tester.widget<SegmentedButton<bool>>(
+      find.byType(SegmentedButton<bool>),
+    );
+    final darkScheme = AppTheme.colorScheme(
+      controller.themeSeedColor,
+      Brightness.dark,
+    );
+    expect(button.showSelectedIcon, isTrue);
+    expect(find.byIcon(Icons.check), findsOneWidget);
+    final style = button.style!;
+    final selectedStates = {WidgetState.selected};
+    expect(
+      style.backgroundColor?.resolve(selectedStates),
+      darkScheme.secondaryContainer,
+    );
+    expect(
+      style.foregroundColor?.resolve(selectedStates),
+      darkScheme.onSecondaryContainer,
+    );
+    expect(style.backgroundColor?.resolve(const {}), AppTheme.transparent);
+    final side = style.side?.resolve(const {});
+    expect(side, isNotNull);
+    expect(side!.width, 1);
   });
 
   testWidgets('双击「推荐」重新拉取推荐流', (tester) async {
