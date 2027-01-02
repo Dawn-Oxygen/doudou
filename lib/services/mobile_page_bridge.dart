@@ -23,6 +23,20 @@ abstract class DouyinMobilePageBridge {
     Map<String, String> cookies = const {},
   });
 
+  /// 在直播间房间页发言：`/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}`
+  /// 房间页脚本的同源签名，桥会临时导航到房间页、等页面脚本就绪后发一次请求，
+  /// 结束后回到普通抖音页，保证后续写请求仍能在 www.douyin.com 签名。
+  ///
+  /// 返回结构与页面桥 `/__douyin/page/live_comment` 一致：
+  /// 成功 `{ok: true, message: {id, nickname, content}}`，
+  /// 失败 `{ok: false, code, message}`。
+  Future<Map<String, dynamic>> sendLiveComment({
+    required String webRid,
+    required String roomId,
+    required String content,
+    Map<String, String> cookies = const {},
+  });
+
   /// 弹出可见的内置抖音 WebView 供用户登录或完成滑块验证。
   /// 返回用户是否点了「完成」（而非直接关闭取消）。
   Future<bool> presentPage({

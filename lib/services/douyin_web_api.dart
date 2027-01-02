@@ -1002,8 +1002,9 @@ class DouyinWebApi {
 
   /// 在直播间发言（MyDouyin `SendLiveComment`）。
   ///
-  /// `/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}` 房间页脚本的同源签名，
-  /// 必须经由本机抖音窗口（页面桥）完成；不回落直连，也绝不自动重试。
+  /// `/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}` 房间页脚本的同源签名：
+  /// Web 端经本机抖音窗口页面桥（`/__douyin/page/live_comment`），
+  /// App 端经内置隐藏 WebView 桥（房间页临时导航 + 同源 XHR）；两者都不回落直连、不重试。
   Future<LiveChatMessage> sendLiveComment(LiveRoom room, String text) async {
     _requireLogin('直播发言');
     final content = text.trim();
@@ -1013,46 +1014,64 @@ class DouyinWebApi {
     if (room.webRid.isEmpty || room.id.isEmpty || room.id == '0') {
       throw const DouyinApiException('LIVE_ROOM_INVALID', '直播间信息还没准备好');
     }
-    if (!pageBridgeAvailable) {
+    final mobileBridge = mobilePageBridge;
+    if (!pageBridgeAvailable && mobileBridge == null) {
       throw const DouyinApiException(
         'BRIDGE_UNAVAILABLE',
-        '直播发言需要由抖音窗口页面签名：请在 Web 预览（本机服务 + Edge/Chrome）中使用',
+        '直播发言需要抖音页面签名：请在 App 的「设置 → 账号与登录 → 抖音网页登录与验证」打开内置网页登录，或使用 Web 预览配合本机抖音窗口',
       );
     }
-    final http.Response response;
-    try {
-      response = await _client
-          .post(
-            Uri.parse('$_baseUrl/__douyin/page/live_comment'),
-            headers: const {'content-type': 'application/json'},
-            body: jsonEncode({
-              'webRid': room.webRid,
-              'roomId': room.id,
-              'content': content,
-              'cookies': sessionCookieMap(),
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
-    } catch (_) {
-      throw const DouyinApiException(
-        'BRIDGE_UNAVAILABLE',
-        '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
-      );
-    }
-    _absorbResponseCookies(response, fromPageBridge: true);
     Map<String, dynamic>? data;
-    try {
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      if (decoded is Map<String, dynamic>) data = decoded;
-    } catch (_) {}
-    if (response.statusCode != 200 || data == null) {
-      final message = data?['message'];
-      throw DouyinApiException(
-        'LIVE_COMMENT_FAILED',
-        message is String && message.isNotEmpty
-            ? message
-            : '直播发言失败（HTTP ${response.statusCode}），请稍后重试',
-      );
+    if (mobileBridge != null) {
+      // 内置 WebView 桥：由 App 内隐藏抖音网页的房间页脚本签名并发送。
+      try {
+        data = await mobileBridge.sendLiveComment(
+          webRid: room.webRid,
+          roomId: room.id,
+          content: content,
+          cookies: sessionCookieMap(),
+        );
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能通过内置抖音网页完成发言：请确认「设置 → 账号与登录 → 抖音网页登录与验证」可用且已登录后重试',
+        );
+      }
+    } else {
+      final http.Response response;
+      try {
+        response = await _client
+            .post(
+              Uri.parse('$_baseUrl/__douyin/page/live_comment'),
+              headers: const {'content-type': 'application/json'},
+              body: jsonEncode({
+                'webRid': room.webRid,
+                'roomId': room.id,
+                'content': content,
+                'cookies': sessionCookieMap(),
+              }),
+            )
+            .timeout(const Duration(seconds: 45));
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
+        );
+      }
+      _absorbResponseCookies(response, fromPageBridge: true);
+      try {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic>) data = decoded;
+      } catch (_) {}
+      if (response.statusCode != 200 || data == null) {
+        final message = data?['message'];
+        throw DouyinApiException(
+          'LIVE_COMMENT_FAILED',
+          message is String && message.isNotEmpty
+              ? message
+              : '直播发言失败（HTTP ${response.statusCode}），请稍后重试',
+        );
+      }
     }
     if (data['ok'] != true) {
       throw DouyinApiException(

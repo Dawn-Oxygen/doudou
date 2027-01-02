@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:doudou/models/live_room.dart';
 import 'package:doudou/services/douyin_signature.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/services/douyin_webview_bridge.dart';
@@ -15,6 +16,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeMobileBridge implements DouyinMobilePageBridge {
   final Queue<Map<String, dynamic>> replies = Queue();
   final List<Map<String, dynamic>> sent = [];
+  final List<Map<String, dynamic>> liveComments = [];
+  Map<String, dynamic>? liveReply;
   bool presentResult = true;
   int presentCalls = 0;
   bool disposed = false;
@@ -47,6 +50,26 @@ class _FakeMobileBridge implements DouyinMobilePageBridge {
       };
     }
     return replies.removeFirst();
+  }
+
+  @override
+  Future<Map<String, dynamic>> sendLiveComment({
+    required String webRid,
+    required String roomId,
+    required String content,
+    Map<String, String> cookies = const {},
+  }) async {
+    liveComments.add({
+      'webRid': webRid,
+      'roomId': roomId,
+      'content': content,
+      'cookies': cookies,
+    });
+    return liveReply ??
+        {
+          'ok': true,
+          'message': {'id': 'live-1', 'nickname': '我', 'content': content},
+        };
   }
 
   @override
@@ -244,5 +267,136 @@ void main() {
     );
     expect(parsed['id'], 7);
     expect((parsed['data'] as Map)['http'], 200);
+  });
+
+  test('内置 WebView 桥直播发言走房间页同源签名，不发页面服务请求', () async {
+    var httpCalls = 0;
+    final api = DouyinWebApi(
+      client: MockClient((request) async {
+        httpCalls++;
+        return _jsonResponse({'status_code': 0});
+      }),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge();
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    final sent = await api.sendLiveComment(
+      const LiveRoom(
+        id: '7000000000000000001',
+        title: '直播间',
+        webRid: '615189692839',
+      ),
+      ' 主播好 ',
+    );
+
+    expect(httpCalls, 0);
+    expect(bridge.liveComments, hasLength(1));
+    final call = bridge.liveComments.single;
+    expect(call['webRid'], '615189692839');
+    expect(call['roomId'], '7000000000000000001');
+    expect(call['content'], '主播好');
+    expect((call['cookies'] as Map)['sessionid'], 'user-session');
+    expect(sent.id, 'live-1');
+    expect(sent.content, '主播好');
+  });
+
+  test('内置 WebView 桥直播失败时透出抖音给出的原因', () async {
+    final api = DouyinWebApi(
+      client: MockClient((_) async => throw StateError('should not request')),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge()
+      ..liveReply = {
+        'ok': false,
+        'code': 'LIVE_COMMENT_MUTED',
+        'message': '你在这个直播间被禁言了',
+      };
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await expectLater(
+      api.sendLiveComment(
+        const LiveRoom(id: '7000000000000000001', title: '直播间', webRid: '615'),
+        '你好',
+      ),
+      throwsA(
+        isA<DouyinApiException>()
+            .having((e) => e.code, 'code', 'LIVE_COMMENT_MUTED')
+            .having((e) => e.message, 'message', '你在这个直播间被禁言了'),
+      ),
+    );
+  });
+
+  test('直播发言脚本正确转义参数并检查房间页路径与接口', () {
+    final script = buildInAppLiveCommentJs(
+      requestId: 9,
+      webRid: '615189692839',
+      roomId: '7001',
+      content: '主播好"\n</script>',
+    );
+    expect(script, contains('window["DoudouPageBridge"]'));
+    expect(script, contains('https://live.douyin.com'));
+    expect(script, contains("'/webcast/room/chat/'"));
+    expect(script, contains('withCredentials = true'));
+    expect(script, contains('615189692839'));
+    expect(script, contains('7001'));
+    expect(script, contains(r'主播好\"\n</script>'));
+  });
+
+  test('直播发言回传解析对齐页面桥语义', () {
+    final ok = parseInAppLiveCommentReply({
+      'http': 200,
+      'body': jsonEncode({
+        'status_code': 0,
+        'data': {
+          'msg_id_str': '888',
+          'content': '主播好呀',
+          'user': {'nickname': '我自己'},
+        },
+      }),
+    }, '主播好');
+    expect(ok['ok'], isTrue);
+    expect(ok['message'], {'id': '888', 'nickname': '我自己', 'content': '主播好呀'});
+
+    final ready = parseInAppLiveCommentReply({
+      'error': '直播间页面还没准备好，请稍后再试',
+    }, '你好');
+    expect(ready['code'], 'LIVE_PAGE_NOT_READY');
+
+    final timeout = parseInAppLiveCommentReply({'http': 0, 'body': ''}, '你好');
+    expect(timeout['code'], 'LIVE_COMMENT_UNCONFIRMED');
+
+    final prompt = parseInAppLiveCommentReply({
+      'http': 200,
+      'body': jsonEncode({
+        'status_code': 70001,
+        'data': {'prompts': '评论太快了，歇一会再试'},
+      }),
+    }, '你好');
+    expect(prompt['code'], 'LIVE_COMMENT_70001');
+    expect(prompt['message'], '评论太快了，歇一会再试');
+
+    final muted = parseInAppLiveCommentReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 50001}),
+    }, '你好');
+    expect(muted['code'], 'LIVE_COMMENT_MUTED');
+
+    final needLogin = parseInAppLiveCommentReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 8}),
+    }, '你好');
+    expect(needLogin['ok'], isFalse);
+    expect(needLogin['message'], contains('抖音网页登录与验证'));
+
+    final badBody = parseInAppLiveCommentReply({
+      'http': 200,
+      'body': '<html>not json</html>',
+    }, '你好');
+    expect(badBody['code'], 'LIVE_COMMENT_UNCONFIRMED');
   });
 }

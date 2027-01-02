@@ -138,6 +138,182 @@ String buildInAppPageTaskJs({
 })()''';
 }
 
+/// 直播房间页发言脚本：`/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}`
+/// 房间页脚本的同源签名，脚本等房间页 `bdms` 就绪后用同源 XHR 发一次请求并回传响应。
+@visibleForTesting
+String buildInAppLiveCommentJs({
+  required int requestId,
+  required String webRid,
+  required String roomId,
+  required String content,
+}) {
+  final args = jsonEncode([requestId, webRid, roomId, content]);
+  final channelJs = jsonEncode(_channelName);
+  return '''
+(() => {
+  const [reqId, webRID, roomID, text] = $args;
+  const post = (payload) => {
+    try {
+      window[$channelJs].postMessage(JSON.stringify({ id: reqId, data: payload }));
+    } catch (_) {}
+  };
+  let finished = false;
+  const finish = (value) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(guardTimer);
+    post(value);
+  };
+  const guardTimer = setTimeout(() => finish({ timeout: true, http: 0, body: '' }), 36000);
+  (async () => {
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const mute = () => document.querySelectorAll('video,audio').forEach((m) => {
+      m.muted = true;
+      try { m.pause(); } catch (_) {}
+    });
+    const roomPath = '/' + webRID;
+    const startAt = Date.now();
+    let ready = false;
+    while (Date.now() - startAt < 20000) {
+      try {
+        mute();
+        if (location.origin === 'https://live.douyin.com' &&
+            location.pathname.replace(/[/]+\$/, '') === roomPath &&
+            document.readyState !== 'loading' &&
+            typeof window.bdms === 'object') {
+          ready = true;
+          break;
+        }
+      } catch (_) {}
+      await sleep(300);
+    }
+    if (!ready) return { error: '直播间页面还没准备好，请稍后再试' };
+    mute();
+    const url = new URL('/webcast/room/chat/', location.origin);
+    url.search = new URLSearchParams({
+      aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
+      language: navigator.language,
+      enter_from: (window.__INVISIBLE_QUERY__ && window.__INVISIBLE_QUERY__.enter_from_merge) || '',
+      cookie_enabled: navigator.cookieEnabled,
+      screen_width: screen.width, screen_height: screen.height,
+      browser_language: navigator.language, browser_platform: navigator.platform,
+      room_id: roomID, content: text, type: '0',
+    });
+    const out = await new Promise((resolve) => {
+      const req = new XMLHttpRequest();
+      req.open('GET', url.href);
+      req.withCredentials = true;
+      req.timeout = 8000;
+      req.setRequestHeader('Content-Type', 'application/json');
+      req.onload = () => resolve({ http: req.status, body: req.responseText });
+      req.onerror = req.ontimeout = req.onabort = () => resolve({ http: 0, body: '' });
+      req.send();
+    });
+    return out;
+  })().then(finish, (e) => finish({
+    http: 0, body: '', networkError: true, errorText: String((e && e.message) || e),
+  }));
+  return true;
+})()''';
+}
+
+/// 解析直播间发言回传，语义对齐页面桥 `_parseLiveCommentReply`。
+@visibleForTesting
+Map<String, dynamic> parseInAppLiveCommentReply(
+  Map<String, dynamic>? reply,
+  String fallbackContent,
+) {
+  Map<String, dynamic> unconfirmed(String detail) => {
+    'ok': false,
+    'code': 'LIVE_COMMENT_UNCONFIRMED',
+    'message': '没收到抖音的发送确认，请先查看互动栏再重试',
+  };
+  if (reply == null) return unconfirmed('empty reply');
+  final error = '${reply['error'] ?? ''}'.trim();
+  if (error.isNotEmpty) {
+    return {'ok': false, 'code': 'LIVE_PAGE_NOT_READY', 'message': error};
+  }
+  final rawHttp = reply['http'];
+  final http = rawHttp is num
+      ? rawHttp.toInt()
+      : int.tryParse('${rawHttp ?? ''}') ?? 0;
+  if (http == 0) return unconfirmed('network error or timeout');
+  final body = '${reply['body'] ?? ''}';
+  Object? decoded;
+  try {
+    decoded = jsonDecode(body);
+  } on FormatException {
+    return unconfirmed('HTTP $http non-JSON body');
+  }
+  if (decoded is! Map) return unconfirmed('HTTP $http non-JSON body');
+  final data = decoded.map((key, value) => MapEntry('$key', value));
+  final rawStatus = data['status_code'];
+  if (http != 200 || rawStatus is! num) {
+    return unconfirmed('HTTP $http status_code=${data['status_code']}');
+  }
+  final status = rawStatus.toInt();
+  final rawData = data['data'];
+  final info = rawData is Map
+      ? rawData.map((key, value) => MapEntry('$key', value))
+      : const <String, dynamic>{};
+  if (status != 0) {
+    final detail = rawData is Map ? info : data;
+    for (final field in const ['prompts', 'toast']) {
+      final raw = detail[field];
+      final reason = raw is String ? raw.trim() : '';
+      if (reason.isNotEmpty) {
+        final clipped = String.fromCharCodes(reason.runes.take(100));
+        return {
+          'ok': false,
+          'code': 'LIVE_COMMENT_$status',
+          'message': clipped,
+        };
+      }
+    }
+    if (status == 50001) {
+      return {
+        'ok': false,
+        'code': 'LIVE_COMMENT_MUTED',
+        'message': '你在这个直播间被禁言了',
+      };
+    }
+    if (status == 50008) {
+      return {
+        'ok': false,
+        'code': 'LIVE_COMMENT_TOO_LONG',
+        'message': '评论超出抖音的字数限制',
+      };
+    }
+    if (status == 8) {
+      return {
+        'ok': false,
+        'code': 'LIVE_COMMENT_8',
+        'message': '内置抖音网页尚未登录或登录已过期，请到「设置 → 账号与登录 → 抖音网页登录与验证」重新登录后重试',
+      };
+    }
+    return {
+      'ok': false,
+      'code': 'LIVE_COMMENT_$status',
+      'message': '抖音未接受评论（$status）',
+    };
+  }
+  final userRaw = info['user'];
+  final user = userRaw is Map
+      ? userRaw.map((key, value) => MapEntry('$key', value))
+      : const <String, dynamic>{};
+  final rawContent = info['content'];
+  return {
+    'ok': true,
+    'message': {
+      'id': info['msg_id_str'] != null ? '${info['msg_id_str']}' : '',
+      'nickname': user['nickname'] is String ? user['nickname'] : '',
+      'content': rawContent is String && rawContent.isNotEmpty
+          ? rawContent
+          : fallbackContent,
+    },
+  };
+}
+
 /// 把两端 `runJavaScript` 经 Channel 回传的原始 JSON 文本解析为 Map。
 @visibleForTesting
 Map<String, dynamic> decodeChannelMessage(String raw) {
@@ -395,6 +571,73 @@ class InAppWebViewBridge implements DouyinMobilePageBridge {
       } on FormatException catch (error) {
         throw StateError('内置网页桥返回格式异常：${error.message}');
       }
+    });
+  }
+
+  /// 仅把客户端登录 Cookie 注入 WebView（不额外加载登录页），供临时跳转房间页前使用。
+  Future<void> _seedClientCookiesIfNeeded(
+    Map<String, String> clientCookies,
+  ) async {
+    final clientSession =
+        clientCookies['sessionid'] ?? clientCookies['sessionid_ss'] ?? '';
+    if (clientSession.isEmpty) return;
+    final webCookies = await _readWebCookieMap();
+    final webSession =
+        webCookies['sessionid'] ?? webCookies['sessionid_ss'] ?? '';
+    if (webSession != clientSession) {
+      await _seedCookies(clientCookies);
+    }
+    _seededSession = clientSession;
+  }
+
+  @override
+  Future<Map<String, dynamic>> sendLiveComment({
+    required String webRid,
+    required String roomId,
+    required String content,
+    Map<String, String> cookies = const {},
+  }) {
+    return _serialize(() async {
+      await _ensureSetup();
+      await _seedClientCookiesIfNeeded(cookies);
+      final rid = webRid.trim();
+      final room = roomId.trim();
+      final text = content.trim();
+      final roomUrl = 'https://live.douyin.com/$rid';
+      Map<String, dynamic> reply;
+      try {
+        await _loadPage(roomUrl, force: true);
+        final id = _nextRequestId++;
+        final completer = Completer<Map<String, dynamic>>();
+        _pending[id] = completer;
+        try {
+          await _web.runJavaScript(
+            buildInAppLiveCommentJs(
+              requestId: id,
+              webRid: rid,
+              roomId: room,
+              content: text,
+            ),
+          );
+          reply = await completer.future.timeout(const Duration(seconds: 38));
+        } on TimeoutException {
+          reply = const {'timeout': true, 'http': 0, 'body': ''};
+        } finally {
+          _pending.remove(id);
+        }
+      } on FormatException {
+        reply = const <String, dynamic>{};
+      } finally {
+        // 离开直播间回到普通抖音页，后续写请求才能继续在 www.douyin.com 签名。
+        if (!_disposed) {
+          try {
+            await _loadPage(_loginPageUrl, force: true);
+          } catch (_) {
+            // 返回普通页失败不覆盖本次发言结果。
+          }
+        }
+      }
+      return parseInAppLiveCommentReply(reply, text);
     });
   }
 

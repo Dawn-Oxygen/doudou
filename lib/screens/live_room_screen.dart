@@ -55,7 +55,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     super.dispose();
   }
 
-  /// 在直播间发言：抖音只接受房间页同源签名，需 Web 预览配合本机抖音窗口。
+  /// 在直播间发言：抖音只接受房间页同源签名——
+  /// Web 预览走本机抖音窗口，App 走内置隐藏 WebView 页面桥。
   Future<void> _sendComment() async {
     final text = _commentController.text.trim();
     if (text.isEmpty || _sendingComment) return;
@@ -64,8 +65,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       unawaited(showLoginSheet(context));
       return;
     }
-    if (!app.api.pageBridgeAvailable) {
-      showAppSnackBar(context, '直播发言需要 Web 预览配合本机抖音窗口签名，当前平台暂不支持');
+    final api = app.api;
+    if (!api.pageBridgeAvailable && api.mobilePageBridge == null) {
+      showAppSnackBar(
+        context,
+        '直播发言需要抖音页面签名：请在「设置 → 账号与登录 → 抖音网页登录与验证」打开内置网页登录，或使用 Web 预览配合本机抖音窗口',
+      );
       return;
     }
     setState(() => _sendingComment = true);

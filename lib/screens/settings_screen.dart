@@ -1194,7 +1194,7 @@ class _SettingsDetailState extends State<_SettingsDetail> {
             key: const ValueKey('settings_webview_login'),
             icon: Icons.public_rounded,
             title: _webviewBusy ? '正在打开抖音网页…' : '抖音网页登录与验证',
-            subtitle: 'App 内点赞、收藏、评论通过内置抖音网页签名；登录或滑块验证可在此完成。',
+            subtitle: 'App 内点赞、收藏、评论、直播发言通过内置抖音网页签名；登录或滑块验证可在此完成。',
             onTap: _webviewBusy ? null : _openWebViewLogin,
             trailing: _webviewBusy
                 ? const SizedBox(
