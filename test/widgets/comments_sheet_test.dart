@@ -173,6 +173,101 @@ void main() {
     expect(find.byTooltip('键盘'), findsOneWidget);
   });
 
+  testWidgets('自己的评论显示删除入口，确认后调删除接口并从列表移除', (tester) async {
+    final captured = <http.Request>[];
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final api = DouyinWebApi(
+      client: MockClient((request) async {
+        captured.add(request);
+        if (request.url.host == 'ttwid.bytedance.com') {
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'set-cookie': 'ttwid=test-ttwid; Path=/; Domain=.bytedance.com',
+            },
+          );
+        }
+        if (request.url.host == 'mcs.zijieapi.com') {
+          return _json({'e': 0, 'web_id': 'webid-123'});
+        }
+        if (request.url.path == '/aweme/v1/web/comment/list/') {
+          return _json({
+            'status_code': 0,
+            'comments': [
+              {
+                'cid': 'c1',
+                'text': '我自己发的评论',
+                'digg_count': 3,
+                'reply_comment_total': 0,
+                'user': {'sec_uid': 'self-sec', 'nickname': '我'},
+                'create_time': 1000,
+              },
+              {
+                'cid': 'c2',
+                'text': '别人发的评论',
+                'digg_count': 1,
+                'reply_comment_total': 0,
+                'user': {'sec_uid': 'other-sec', 'nickname': '乙'},
+                'create_time': 2000,
+              },
+            ],
+            'has_more': 0,
+          });
+        }
+        if (request.url.path == '/aweme/v1/web/user/profile/self/') {
+          return _json({
+            'status_code': 0,
+            'user': {'sec_uid': 'self-sec', 'nickname': '我'},
+          });
+        }
+        if (request.url.path == '/aweme/v1/web/comment/del/') {
+          return _json({'status_code': 0});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    // 覆盖直连写实现细节；生产默认禁用由 risk_guard_test 单独断言。
+    api.allowUnsafeDirectWrites = true;
+    final controller = AppController(api: api);
+    addTearDown(controller.dispose);
+    await controller.init();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AppScope(
+            controller: controller,
+            child: const CommentsSheet(post: _post),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 只有自己发的评论带删除入口。
+    expect(find.byKey(const ValueKey('comment_delete_c1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('comment_delete_c2')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('comment_delete_c1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('comment_delete_confirm')));
+    await tester.pumpAndSettle();
+
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/comment/del/',
+    );
+    expect(
+      request.body,
+      contains('aweme_id=${Uri.encodeComponent('post-1')}'),
+    );
+    expect(request.body, contains('cid=c1'));
+    expect(_texts(tester), isNot(contains('我自己发的评论')));
+    expect(_texts(tester), contains('别人发的评论'));
+  });
+
   testWidgets('支持回复评论与楼中楼，并携带正确的 reply 参数', (tester) async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',

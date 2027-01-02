@@ -76,6 +76,111 @@ class _CommentsSheetState extends State<CommentsSheet> {
   bool _emojiOpen = false;
   bool _hasMore = false;
   _ReplyTarget? _replyTarget;
+  VideoAuthor? _self;
+  bool _selfResolved = false;
+  final _deletingComments = <String>{};
+
+  /// 懒加载当前账号资料，用于判断「这条评论是不是我发的」。
+  Future<void> _ensureSelf() async {
+    if (_selfResolved) return;
+    _selfResolved = true;
+    try {
+      final controller = AppScope.of(context);
+      if (!controller.hasCookie) return;
+      _self = await controller.api.fetchSelfProfile();
+      if (mounted) setState(() {});
+    } catch (_) {
+      // 拿不到自身资料时只影响删除入口的显示，不影响浏览。
+    }
+  }
+
+  bool _isMine(PostComment comment) {
+    final self = _self;
+    if (self == null) return false;
+    // VideoAuthor.id 是 secUid 优先的作者标识，uid 作兜底比对。
+    return (self.id.isNotEmpty && comment.author.id == self.id) ||
+        (self.uid.isNotEmpty && comment.author.uid == self.uid);
+  }
+
+  /// 删除自己发表的评论：确认后调接口，成功才从本地列表移除。
+  Future<void> _deleteComment(PostComment comment, {bool isReply = false}) async {
+    final api = AppScope.of(context).api;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除评论？'),
+        content: const Text('删除后这条评论将从作品中消失，无法恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('comment_delete_confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || _deletingComments.contains(comment.id)) return;
+    setState(() => _deletingComments.add(comment.id));
+    try {
+      await api.deleteComment(widget.post.id, comment.id);
+      if (!mounted) return;
+      setState(() {
+        _deletingComments.remove(comment.id);
+        if (isReply) {
+          final parent = comment.parentId;
+          final remaining = _replies[parent]
+              ?.where((reply) => reply.id != comment.id)
+              .toList(growable: false);
+          if (remaining != null) _replies[parent] = remaining;
+          final updated = <PostComment>[];
+          var changed = false;
+          for (final item in _comments) {
+            if (item.id == parent) {
+              changed = true;
+              updated.add(
+                PostComment(
+                  id: item.id,
+                  text: item.text,
+                  author: item.author,
+                  likeCount: item.likeCount,
+                  replyCount: item.replyCount > 0
+                      ? item.replyCount - 1
+                      : 0,
+                  createdAt: item.createdAt,
+                  parentId: item.parentId,
+                  ipLabel: item.ipLabel,
+                  textExtra: item.textExtra,
+                  imageUrl: item.imageUrl,
+                  stickerUrl: item.stickerUrl,
+                  stickerStaticUrl: item.stickerStaticUrl,
+                  liked: item.liked,
+                ),
+              );
+            } else {
+              updated.add(item);
+            }
+          }
+          if (changed) _comments = updated;
+        } else {
+          _comments = _comments
+              .where((item) => item.id != comment.id)
+              .toList(growable: false);
+        }
+      });
+      if (mounted) showAppSnackBar(context, '评论已删除');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _deletingComments.remove(comment.id));
+      final message = error is DouyinApiException
+          ? error.message
+          : '评论删除失败，请稍后重试';
+      showAppSnackBar(context, message);
+    }
+  }
 
   /// 按当前排序方式整理已加载的评论；同权重时保持接口返回顺序。
   List<PostComment> get _visibleComments {
@@ -121,8 +226,9 @@ class _CommentsSheetState extends State<CommentsSheet> {
     if (_started) return;
     _started = true;
     _load(showLoading: false);
-    // 表情表与评论并行拉取，不阻塞首屏。
+    // 表情表、自身资料与评论并行拉取，不阻塞首屏。
     unawaited(_loadEmojis());
+    unawaited(_ensureSelf());
   }
 
   Future<void> _load({bool showLoading = true}) async {
@@ -701,6 +807,30 @@ class _CommentsSheetState extends State<CommentsSheet> {
                             ),
                             child: const Text('回复'),
                           ),
+                          if (_isMine(comment))
+                            TextButton(
+                              key: ValueKey('comment_delete_${comment.id}'),
+                              onPressed: _deletingComments.contains(comment.id)
+                                  ? null
+                                  : () => unawaited(_deleteComment(comment)),
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(44, 36),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                                textStyle: Theme.of(context)
+                                    .textTheme
+                                    .labelMedium,
+                              ),
+                              child: Text(
+                                _deletingComments.contains(comment.id)
+                                    ? '删除中…'
+                                    : '删除',
+                                style: TextStyle(color: colors.error),
+                              ),
+                            ),
                         ],
                       ),
                       if (comment.replyCount > 0)
@@ -787,6 +917,34 @@ class _CommentsSheetState extends State<CommentsSheet> {
                                     ),
                                   ),
                                 ),
+                                if (_isMine(reply))
+                                  InkWell(
+                                    key: ValueKey('comment_delete_${reply.id}'),
+                                    borderRadius: BorderRadius.circular(
+                                      AppTheme.radiusSmall,
+                                    ),
+                                    onTap:
+                                        _deletingComments.contains(reply.id)
+                                        ? null
+                                        : () => unawaited(
+                                            _deleteComment(reply, isReply: true),
+                                          ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 1,
+                                      ),
+                                      child: Text(
+                                        _deletingComments.contains(reply.id)
+                                            ? '删除中…'
+                                            : '删除',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelMedium
+                                            ?.copyWith(color: colors.error),
+                                      ),
+                                    ),
+                                  ),
                               ],
                             ),
                             const SizedBox(height: 3),

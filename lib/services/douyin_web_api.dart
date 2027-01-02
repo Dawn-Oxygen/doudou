@@ -1958,6 +1958,29 @@ class DouyinWebApi {
         : null;
   }
 
+  /// 删除自己发表的评论（顶层与楼中楼回复通用）。
+  ///
+  /// 与 douyin-spark `deleteComment` 一致：Web 端评论管理走
+  /// `/aweme/v1/web/comment/del/`，提交 `aweme_id` 与 `cid`。
+  Future<void> deleteComment(String awemeId, String cid) async {
+    _requireLogin('删除评论');
+    final id = cid.trim();
+    if (id.isEmpty || awemeId.trim().isEmpty) {
+      throw const DouyinApiException(
+        'COMMENT_TARGET_MISSING',
+        '评论标识缺失，无法删除',
+      );
+    }
+    await _post(
+      '/aweme/v1/web/comment/del/',
+      const {},
+      write: true,
+      useWriteDomain: false,
+      retryWrite: false,
+      form: {'aweme_id': awemeId.trim(), 'cid': id},
+    );
+  }
+
   void _requireLogin(String action) {
     if (!hasUserCookie) {
       throw DouyinApiException('LOGIN_REQUIRED', '$action需要先登录 Cookie');
