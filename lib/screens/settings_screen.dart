@@ -1255,6 +1255,13 @@ class _SettingsDetailState extends State<_SettingsDetail> {
       if (controller.hasCookie)
         _settingsSection([
           _SettingActionItem(
+            key: const ValueKey('settings_accounts'),
+            icon: Icons.manage_accounts_rounded,
+            title: '账号档案',
+            subtitle: '在本机保存多份登录 Cookie，一键切换账号；仅存储在本机。',
+            onTap: () => _showAccountSwitchSheet(context),
+          ),
+          _SettingActionItem(
             key: const ValueKey('settings_logout'),
             icon: Icons.logout_rounded,
             title: '退出登录',
@@ -1740,6 +1747,233 @@ class _StatusBanner extends StatelessWidget {
               Expanded(child: Text(text)),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 账号档案弹层：列出本机保存的登录 Cookie，支持切换、重命名与删除。
+Future<void> _showAccountSwitchSheet(BuildContext context) async {
+  final colors = Theme.of(context).colorScheme;
+  await showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheetContext) {
+      final controller = AppScope.of(sheetContext);
+      final accounts = controller.savedAccounts;
+      final activeId = controller.activeAccountId;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Text(
+                  accounts.isEmpty
+                      ? '还没有账号档案，下次 Cookie 登录成功后会自动保存'
+                      : '已保存 ${accounts.length} 个账号，点击即可切换',
+                  style: Theme.of(sheetContext).textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              if (accounts.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Icon(
+                    Icons.manage_accounts_rounded,
+                    size: 40,
+                    color: colors.onSurfaceVariant,
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    children: [
+                      for (final account in accounts)
+                        ListTile(
+                          key: ValueKey('account_${account.id}'),
+                          leading: Icon(
+                            account.id == activeId
+                                ? Icons.check_circle_rounded
+                                : Icons.account_circle_outlined,
+                            color: account.id == activeId
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                          ),
+                          title: Text(
+                            account.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            account.id == activeId
+                                ? '当前登录'
+                                : 'sessionid 尾号 ${account.id.length > 4 ? account.id.substring(account.id.length - 4) : account.id}',
+                            style: Theme.of(sheetContext).textTheme.bodySmall,
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: ValueKey('account_rename_${account.id}'),
+                                tooltip: '重命名',
+                                icon: const Icon(Icons.edit_outlined, size: 20),
+                                onPressed: () =>
+                                    _renameAccount(sheetContext, account),
+                              ),
+                              if (account.id != activeId)
+                                IconButton(
+                                  key: ValueKey('account_remove_${account.id}'),
+                                  tooltip: '删除档案',
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 20,
+                                    color: colors.error,
+                                  ),
+                                  onPressed: () =>
+                                      _removeAccount(sheetContext, account),
+                                ),
+                            ],
+                          ),
+                          onTap: account.id == activeId
+                              ? null
+                              : () => _switchAccount(sheetContext, account),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<void> _switchAccount(
+  BuildContext sheetContext,
+  SavedAccount account,
+) async {
+  // await 之后再查 InheritedWidget 会触发 lint，这里提前取好引用。
+  final navigator = Navigator.of(sheetContext);
+  final controller = AppScope.of(sheetContext);
+  final messenger = ScaffoldMessenger.of(sheetContext);
+  final confirmed = await showDialog<bool>(
+    context: sheetContext,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('切换到该账号？'),
+      content: Text(
+        '将使用档案里的 Cookie 登录「${account.displayName}」，'
+        '当前登录态会先自动存入档案。',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('切换'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  navigator.pop();
+  try {
+    await controller.switchToAccount(account);
+    messenger.showSnackBar(
+      SnackBar(content: Text('已切换到「${account.displayName}」')),
+    );
+  } catch (error) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          error is DouyinApiException ? error.message : '切换失败，请稍后重试',
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _renameAccount(
+  BuildContext sheetContext,
+  SavedAccount account,
+) async {
+  final controller = AppScope.of(sheetContext);
+  final nameController = TextEditingController(text: account.label);
+  final confirmed = await showDialog<bool>(
+    context: sheetContext,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('重命名账号'),
+      content: TextField(
+        controller: nameController,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: '备注名',
+          hintText: '例如：工作号、生活号',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('保存'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  await controller.renameAccount(account.id, nameController.text);
+}
+
+Future<void> _removeAccount(
+  BuildContext sheetContext,
+  SavedAccount account,
+) async {
+  final controller = AppScope.of(sheetContext);
+  final messenger = ScaffoldMessenger.of(sheetContext);
+  final confirmed = await showDialog<bool>(
+    context: sheetContext,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('删除该档案？'),
+      content: Text(
+        '只删除本机保存的「${account.displayName}」Cookie 快照，'
+        '不影响抖音账号本身。',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: const Text('删除'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return;
+  try {
+    await controller.removeAccount(account.id);
+    messenger.showSnackBar(const SnackBar(content: Text('档案已删除')));
+  } catch (error) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          error is DouyinApiException ? error.message : '删除失败，请稍后重试',
         ),
       ),
     );

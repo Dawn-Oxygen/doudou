@@ -269,6 +269,7 @@ class AppController extends ChangeNotifier {
     _mutedOverrides.addAll(_readBoolMap(preferences, 'im_muted_overrides'));
     _pinnedOverrides.addAll(_readBoolMap(preferences, 'im_pinned_overrides'));
     _history.addAll(_readPosts(preferences, 'history_posts'));
+    _loadAccounts(preferences);
     _watchLater.addAll(_readPosts(preferences, 'watch_later_posts'));
     _searchHistory.addAll(
       preferences.getStringList('search_history') ?? const [],
@@ -795,6 +796,7 @@ class AppController extends ChangeNotifier {
       } else {
         await _preferences?.remove('douyin_ticket_guard');
       }
+      await _upsertAccount(normalized);
       _connectionLabel = _readyLabel;
       _clearConfirmedInteractions();
       _resetFollowingFeed();
@@ -815,6 +817,118 @@ class AppController extends ChangeNotifier {
     } finally {
       _setBusy(false);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 多账号档案：本地保存多份登录 Cookie，支持一键切换（纯本机存储）。
+  // ---------------------------------------------------------------------------
+
+  /// 一份已保存的账号档案；[id] 取 Cookie 的 sessionid，作为唯一键。
+  static SavedAccount parseSavedAccount(Map<String, dynamic> json) =>
+      SavedAccount(
+        id: json['id'] is String ? json['id'] as String : '',
+        label: json['label'] is String ? json['label'] as String : '',
+        cookie: json['cookie'] is String ? json['cookie'] as String : '',
+      );
+
+  List<SavedAccount> _accounts = <SavedAccount>[];
+
+  List<SavedAccount> get savedAccounts => List.unmodifiable(_accounts);
+
+  /// 当前登录账号对应的档案 id；未在档案中的登录态返回空串。
+  String get activeAccountId {
+    final session = api.sessionCookieMap()['sessionid'] ??
+        api.sessionCookieMap()['sessionid_ss'] ??
+        '';
+    return session;
+  }
+
+  Future<void> _persistAccounts() async {
+    final encoded = jsonEncode(
+      _accounts
+          .map((account) => {
+                'id': account.id,
+                'label': account.label,
+                'cookie': account.cookie,
+              })
+          .toList(growable: false),
+    );
+    await _preferences?.setString('douyin_accounts', encoded);
+  }
+
+  void _loadAccounts(SharedPreferences preferences) {
+    final raw = preferences.getString('douyin_accounts');
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return;
+      _accounts = list
+          .whereType<Map<String, dynamic>>()
+          .map(parseSavedAccount)
+          .where((account) => account.id.isNotEmpty && account.cookie.isNotEmpty)
+          .toList();
+    } catch (_) {
+      _accounts = <SavedAccount>[];
+    }
+  }
+
+  /// 把 Cookie 加入档案（已存在时仅刷新 Cookie，不动备注名）。
+  Future<SavedAccount> _upsertAccount(String cookie) async {
+    final session = api.sessionCookieMap()['sessionid'] ??
+        api.sessionCookieMap()['sessionid_ss'] ??
+        '';
+    if (session.isEmpty) {
+      throw const DouyinApiException(
+        'ACCOUNT_ID_MISSING',
+        'Cookie 里没有 sessionid，无法保存账号档案',
+      );
+    }
+    final index = _accounts.indexWhere((account) => account.id == session);
+    if (index >= 0) {
+      _accounts[index] = _accounts[index].withCookie(cookie);
+    } else {
+      _accounts = [
+        ..._accounts,
+        SavedAccount(id: session, label: '', cookie: cookie),
+      ];
+    }
+    await _persistAccounts();
+    return _accounts[index >= 0 ? index : _accounts.length - 1];
+  }
+
+  /// 修改档案备注名；空备注回落到 sessionid 尾号。
+  Future<void> renameAccount(String id, String label) async {
+    final index = _accounts.indexWhere((account) => account.id == id);
+    if (index < 0) return;
+    _accounts[index] = _accounts[index].withLabel(label);
+    await _persistAccounts();
+    notifyListeners();
+  }
+
+  /// 删除账号档案；正在登录的档案不允许删除。
+  Future<void> removeAccount(String id) async {
+    if (id == activeAccountId) {
+      throw const DouyinApiException(
+        'ACCOUNT_ACTIVE',
+        '该账号正在登录，请先切换到其他账号再删除',
+      );
+    }
+    _accounts = _accounts.where((account) => account.id != id).toList();
+    await _persistAccounts();
+    notifyListeners();
+  }
+
+  /// 切换到已保存的账号：先保存当前登录态，再复用 Cookie 登录校验链路。
+  Future<String> switchToAccount(SavedAccount account) async {
+    if (account.id == activeAccountId) return _connectionLabel;
+    if (_userCookie.isNotEmpty) {
+      try {
+        await _upsertAccount(_userCookie);
+      } on DouyinApiException {
+        // 当前 Cookie 缺 sessionid 时跳过保存，直接尝试切换。
+      }
+    }
+    return loginWithCookie(account.cookie);
   }
 
   /// 打开（或置前）宿主机上的真实抖音窗口，用于扫码登录或在同一环境过滑块验证。
@@ -1666,6 +1780,38 @@ class AppController extends ChangeNotifier {
     if (_disposed) return;
     super.notifyListeners();
   }
+}
+
+/// 已保存的账号档案：一份登录 Cookie 的本地快照。
+class SavedAccount {
+  const SavedAccount({
+    required this.id,
+    required this.label,
+    required this.cookie,
+  });
+
+  /// Cookie 的 sessionid，作为档案唯一键。
+  final String id;
+
+  /// 用户备注名；为空时 UI 回落到 sessionid 尾号展示。
+  final String label;
+  final String cookie;
+
+  SavedAccount withCookie(String newCookie) => SavedAccount(
+        id: id,
+        label: label,
+        cookie: newCookie,
+      );
+
+  SavedAccount withLabel(String newLabel) => SavedAccount(
+        id: id,
+        label: newLabel.trim(),
+        cookie: cookie,
+      );
+
+  /// 展示名：备注优先，否则用 sessionid 尾 6 位。
+  String get displayName =>
+      label.isNotEmpty ? label : (id.length > 6 ? '…${id.substring(id.length - 6)}' : id);
 }
 
 class AppScope extends InheritedNotifier<AppController> {

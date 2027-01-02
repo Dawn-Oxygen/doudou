@@ -191,7 +191,47 @@ class _SyncingIm extends _FakeIm {
   }
 }
 
+class _AccountApi extends _InteractionApi {
+  @override
+  Future<String> checkLogin() async => '登录成功';
+}
+
 void main() {
+  test('Cookie 登录自动保存账号档案并支持切换重命名与删除', () async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _AccountApi();
+    final controller = AppController(api: api);
+    await controller.init();
+    addTearDown(controller.dispose);
+
+    await controller.loginWithCookie('ttwid=t1; sessionid=aaaa1111bbbb');
+    expect(controller.savedAccounts, hasLength(1));
+    expect(controller.activeAccountId, 'aaaa1111bbbb');
+
+    // 再登录第二个账号，档案应有两份。
+    await controller.loginWithCookie('ttwid=t2; sessionid=cccc2222dddd');
+    expect(controller.savedAccounts, hasLength(2));
+
+    // 重命名后展示名用备注。
+    await controller.renameAccount('aaaa1111bbbb', '工作号');
+    final renamed = controller.savedAccounts.firstWhere(
+      (account) => account.id == 'aaaa1111bbbb',
+    );
+    expect(renamed.displayName, '工作号');
+
+    // 当前登录中的档案不允许删除。
+    await expectLater(
+      controller.removeAccount('cccc2222dddd'),
+      throwsA(isA<DouyinApiException>()),
+    );
+
+    // 删除非当前档案。
+    await controller.removeAccount('aaaa1111bbbb');
+    expect(controller.savedAccounts.map((account) => account.id), [
+      'cccc2222dddd',
+    ]);
+  });
+
   test('观看历史去重并置顶', () async {
     final controller = _controller();
     addTearDown(controller.dispose);
