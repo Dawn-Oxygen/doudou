@@ -357,6 +357,37 @@ void main() {
     expect(body[5]!.single, 0);
   });
 
+  test('会话置顶与免打扰走 set_setting_info 命令', () async {
+    final captured = <http.Request>[];
+    final web = DouyinWebApi(
+      client: MockClient((_) async => http.Response('{}', 404)),
+    );
+    web.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    final im = DouyinImApi(
+      web,
+      client: MockClient((request) async {
+        captured.add(request);
+        return http.Response.bytes(const [], 200);
+      }),
+    );
+    await im.setConversationSetting(
+      ImConversation(id: '0:1:1:2', shortId: BigInt.from(99), type: 1),
+      pinned: true,
+      muted: false,
+    );
+    final request = captured.single;
+    expect(request.url.path, '/v1/conversation/set_setting_info');
+    final top = _decode(request.bodyBytes);
+    expect(top[1]!.single, 921);
+    final wrapper = _decode(top[8]!.single as List<int>);
+    final body = _decode(wrapper[921]!.single as List<int>);
+    expect(utf8.decode(body[1]!.single as List<int>), '0:1:1:2');
+    expect(body[2]!.single, 99);
+    expect(body[3]!.single, 1);
+    expect(body[4]!.single, 1);
+    expect(body[5]!.single, 0);
+  });
+
   test('上报会话已读：没有会话 ID 或消息序号时静默跳过', () async {
     final captured = <http.Request>[];
     final web = DouyinWebApi(

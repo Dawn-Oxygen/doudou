@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/remote_collection.dart';
@@ -153,7 +155,7 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
               TextField(
                 key: const ValueKey('cloud_folder_name'),
                 autofocus: true,
-                maxLength: 30,
+                maxLength: 15,
                 decoration: const InputDecoration(hintText: '收藏夹名称'),
                 onChanged: (value) => name = value,
               ),
@@ -200,6 +202,108 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
     }
   }
 
+  void _showFolderError(String fallback, Object error) {
+    if (!mounted) return;
+    showAppSnackBar(
+      context,
+      error is DouyinApiException && error.message.isNotEmpty
+          ? error.message
+          : fallback,
+    );
+  }
+
+  Future<void> _renameFolder(RemoteCollection folder) async {
+    var name = folder.name;
+    var isPublic = folder.isPublic;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('重命名收藏夹'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                key: const ValueKey('cloud_folder_rename_name'),
+                initialValue: folder.name,
+                autofocus: true,
+                maxLength: 15,
+                decoration: const InputDecoration(hintText: '收藏夹名称'),
+                onChanged: (value) => name = value,
+              ),
+              SwitchListTile(
+                key: const ValueKey('cloud_folder_rename_public'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('公开收藏夹'),
+                subtitle: const Text('关闭时仅自己可见'),
+                value: isPublic,
+                onChanged: (value) => setDialogState(() => isPublic = value),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('cloud_folder_rename_confirm'),
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final clean = name.trim();
+    if (ok != true || clean.isEmpty || !mounted) return;
+    try {
+      await AppScope.of(context).api
+          .renameCollectionFolder(folder, name: clean, public: isPublic);
+      if (!mounted) return;
+      showAppSnackBar(context, '已重命名为「$clean」');
+      await _load();
+    } catch (error) {
+      _showFolderError('重命名收藏夹失败，请稍后重试', error);
+    }
+  }
+
+  Future<void> _deleteFolder(RemoteCollection folder) async {
+    final colors = Theme.of(context).colorScheme;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('删除收藏夹'),
+        content: Text('确定删除收藏夹「${folder.name}」？此操作不可撤销。'),
+        actions: [
+          TextButton(
+            key: const ValueKey('cloud_folder_delete_cancel'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('cloud_folder_delete_confirm'),
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.error,
+              foregroundColor: colors.onError,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await AppScope.of(context).api.deleteCollectionFolder(folder);
+      if (!mounted) return;
+      showAppSnackBar(context, '已删除收藏夹「${folder.name}」');
+      await _load();
+    } catch (error) {
+      _showFolderError('删除收藏夹失败，请稍后重试', error);
+    }
+  }
+
   void _openFolder(RemoteCollection folder) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -209,6 +313,10 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
               controller.api.fetchCollectionVideos(folder.id, cursor: cursor),
           emptyText: '这个收藏夹还没有作品\n或抖音未开放该收藏夹的读取权限',
           header: const _CloudNote('收藏夹内的云端作品'),
+          removeLabel: '移出收藏夹',
+          onRemovePost: (post) =>
+              AppScope.of(context).api
+                  .removeFromCollectionFolder(post.id, folder),
         ),
       ),
     );
@@ -321,6 +429,53 @@ class _CloudFoldersScreenState extends State<_CloudFoldersScreen> {
                                 ),
                               ],
                             ),
+                          ),
+                          PopupMenuButton<String>(
+                            key: ValueKey('cloud_folder_more_${folder.id}'),
+                            tooltip: '收藏夹操作',
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.more_horiz_rounded,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            onSelected: (action) {
+                              if (action == 'rename') {
+                                unawaited(_renameFolder(folder));
+                              } else if (action == 'delete') {
+                                unawaited(_deleteFolder(folder));
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'rename',
+                                key: ValueKey(
+                                  'cloud_folder_rename_${folder.id}',
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.edit_outlined, size: 20),
+                                    SizedBox(width: 12),
+                                    Text('重命名'),
+                                  ],
+                                ),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                key: ValueKey(
+                                  'cloud_folder_delete_${folder.id}',
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 20,
+                                    ),
+                                    SizedBox(width: 12),
+                                    Text('删除收藏夹'),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                           Icon(
                             Icons.chevron_right_rounded,

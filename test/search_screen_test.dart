@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:doudou/screens/hot_board_screen.dart';
 import 'package:doudou/screens/search_screen.dart';
+import 'package:doudou/screens/topic_screen.dart';
 import 'package:doudou/services/douyin_signature.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/state/app_controller.dart';
@@ -116,6 +117,49 @@ Future<AppController> _controller({
             },
           },
         ],
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/challenge/search/') {
+      return _json({
+        'status_code': 0,
+        'has_more': 1,
+        'cursor': 10,
+        'challenge_list': [
+          {
+            'challenge_info': {
+              'cid': '1562727459956738',
+              'cha_name': '猫咪日常',
+              'desc': '记录猫咪生活',
+              'view_count': 345600,
+              'user_count': 12000,
+            },
+          },
+          {
+            'challenge_info': {'cid': '1562727459956738', 'cha_name': '重复话题'},
+          },
+          {
+            'challenge_info': {'cha_name': '缺少标识'},
+          },
+        ],
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/challenge/detail/') {
+      return _json({
+        'status_code': 0,
+        'ch_info': {
+          'cid': '1562727459956738',
+          'cha_name': '猫咪日常',
+          'desc': '记录猫咪生活',
+          'view_count': 345600,
+          'user_count': 12000,
+        },
+      });
+    }
+    if (request.url.path == '/aweme/v1/web/challenge/aweme/') {
+      return _json({
+        'status_code': 0,
+        'aweme_list': [_aweme()],
+        'has_more': 0,
       });
     }
     if (request.url.path == '/aweme/v1/web/live/search/') {
@@ -299,7 +343,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(TabBar), findsOneWidget);
-    expect(find.byType(Tab), findsNWidgets(4));
+    expect(find.byType(Tab), findsNWidgets(SearchChannel.values.length));
     expect(tester.widget<TabBar>(find.byType(TabBar)).controller?.index, 0);
     await tester.tap(find.byKey(const ValueKey('search_channel_video')));
     await tester.pump(const Duration(seconds: 5));
@@ -327,6 +371,20 @@ void main() {
     );
     expect(live.queryParameters['search_channel'], 'aweme_live');
     expect(find.text('唱歌直播'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('search_channel_topic')));
+    await tester.pumpAndSettle();
+    final topic = requests.lastWhere(
+      (url) => url.path == '/aweme/v1/web/challenge/search/',
+    );
+    expect(topic.queryParameters['keyword'], '猫咪');
+    expect(topic.queryParameters['search_source'], 'normal_search');
+    expect(find.text('#猫咪日常'), findsOneWidget);
+    expect(find.text('#重复话题'), findsNothing);
+
+    await tester.tap(find.text('#猫咪日常'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TopicScreen), findsOneWidget);
   });
 
   testWidgets('窄屏与放大字号下分类 Tab 栏不溢出', (tester) async {

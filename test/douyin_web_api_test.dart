@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:doudou/models/live_room.dart';
+import 'package:doudou/models/remote_collection.dart';
 import 'package:doudou/services/douyin_signature.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1664,6 +1665,92 @@ void main() {
     expect(moveRequest.url.queryParameters['collects_name'], '海边');
     expect(moveRequest.url.queryParameters['update_collects_sort'], 'true');
     expect(moveRequest.url.queryParameters['move_collects_list'], '3');
+  });
+
+  test('收藏夹改名、删除与移出作品走对应写接口', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/collects/maintain/' ||
+          request.url.path == '/aweme/v1/web/collects/video/move/') {
+        return _json({'status_code': 0});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+    const folder = RemoteCollection(
+      id: '3',
+      name: '海边',
+      count: 2,
+      coverUrl: '',
+      isPublic: false,
+    );
+
+    await api.renameCollectionFolder(folder, name: ' 山间 ', public: false);
+    final rename = captured.last;
+    expect(rename.url.host, 'www-hj.douyin.com');
+    expect(rename.url.path, '/aweme/v1/web/collects/maintain/');
+    expect(rename.url.queryParameters['action'], '0');
+    expect(rename.url.queryParameters['collects_id'], '3');
+    expect(rename.url.queryParameters['collects_name'], '山间');
+    expect(rename.url.queryParameters['secret'], '1');
+    expect(rename.body, isEmpty);
+
+    await api.deleteCollectionFolder(folder);
+    final deleted = captured.last;
+    expect(deleted.url.path, '/aweme/v1/web/collects/maintain/');
+    expect(deleted.url.queryParameters['action'], '2');
+    expect(deleted.url.queryParameters['collects_id'], '3');
+    expect(deleted.url.queryParameters.containsKey('collects_name'), isFalse);
+    expect(deleted.url.queryParameters.containsKey('secret'), isFalse);
+
+    await api.removeFromCollectionFolder('71', folder);
+    final remove = captured.last;
+    expect(remove.url.path, '/aweme/v1/web/collects/video/move/');
+    expect(remove.url.queryParameters['item_ids'], '71');
+    expect(remove.url.queryParameters['item_type'], '2');
+    expect(remove.url.queryParameters['from_collects_id'], '3');
+    expect(remove.url.queryParameters['collects_name'], '海边');
+    expect(remove.url.queryParameters.containsKey('to_collects_id'), isFalse);
+  });
+
+  test('收藏夹目录与接口解析公开/私密状态', () {
+    expect(
+      RemoteCollection.fromDouyin({
+        'collects_id_str': '1',
+        'collects_name': '私密',
+        'status': 1,
+      }).isPublic,
+      isFalse,
+    );
+    expect(
+      RemoteCollection.fromDouyin({
+        'collects_id_str': '2',
+        'collects_name': '公开',
+        'status': 0,
+      }).isPublic,
+      isTrue,
+    );
+    expect(
+      RemoteCollection.fromDouyin({
+        'collects_id_str': '3',
+        'collects_name': '隐藏',
+        'secret': 1,
+      }).isPublic,
+      isFalse,
+    );
+    expect(
+      RemoteCollection.fromDouyin({
+        'collects_id_str': '4',
+        'collects_name': '默认',
+      }).isPublic,
+      isTrue,
+    );
   });
 
   test('批量读取私信联系人备注', () async {

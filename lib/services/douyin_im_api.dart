@@ -185,6 +185,7 @@ class DouyinImApi {
   static const _infoCmd = 610;
   static const _initCmd = 2043;
   static const _readCmd = 2002;
+  static const _settingCmd = 921;
 
   String get _origin => _web.imOrigin;
 
@@ -212,6 +213,30 @@ class DouyinImApi {
   }) async {
     final list = await _loadConversations(maxPages: maxPages, onlyId: id);
     return list.isEmpty ? null : list.first;
+  }
+
+  /// 同步会话设置到抖音（置顶 / 消息免打扰）。
+  ///
+  /// 对齐官方 SetConversationSettingHandler：命令 921，
+  /// `/v1/conversation/set_setting_info`，请求体字段
+  /// 1=会话 ID、2=short_id、3=类型、4=set_stick_on_top、5=set_mute。
+  Future<void> setConversationSetting(
+    ImConversation conversation, {
+    bool? muted,
+    bool? pinned,
+  }) async {
+    _ensureLogin();
+    if (conversation.id.isEmpty) {
+      throw const DouyinImException('CONVERSATION', '会话信息不完整');
+    }
+    if (muted == null && pinned == null) return;
+    final writer = _PbWriter()
+      ..fieldString(1, conversation.id)
+      ..fieldBigInt(2, conversation.shortId)
+      ..fieldInt(3, conversation.type);
+    if (pinned != null) writer.fieldInt(4, pinned ? 1 : 0);
+    if (muted != null) writer.fieldInt(5, muted ? 1 : 0);
+    await _call(_settingCmd, writer.takeBytes(), requireBody: false);
   }
 
   /// 向抖音上报会话已读（推进服务端 read_index，其他设备也显示已读）。
@@ -574,6 +599,7 @@ class DouyinImApi {
       _infoCmd => '/v2/conversation/get_info_list',
       _initCmd => '/v1/message/get_message_by_init',
       _readCmd => '/v3/conversation/mark_read',
+      _settingCmd => '/v1/conversation/set_setting_info',
       _ => throw DouyinImException('CMD', '未知私信命令 $cmd'),
     };
     late http.Response response;
@@ -709,7 +735,10 @@ class DouyinImApi {
       badge: fields.intOf(10) ?? 0,
       readBadge: setting?.intOf(16) ?? 0,
       pinned: (setting?.intOf(7) ?? 0) != 0,
-      muted: (setting?.intOf(6) ?? 0) != 0,
+      // 与网页端 isMuted 一致：push_status=2 视为免打扰；push_status=0 时回退旧字段 mute=1。
+      muted:
+          (setting?.intOf(30) ?? 0) == 2 ||
+          ((setting?.intOf(30) ?? 0) == 0 && (setting?.intOf(6) ?? 0) == 1),
       mode: core?.intOf(16) ?? 0,
       coreExt: _mapOf(core?.valuesOf(11)),
       settingExt: _mapOf(setting?.valuesOf(9)),

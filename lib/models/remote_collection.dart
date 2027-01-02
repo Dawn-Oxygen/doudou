@@ -4,6 +4,7 @@ class RemoteCollection {
     required this.name,
     required this.count,
     required this.coverUrl,
+    this.isPublic = true,
   });
 
   final String id;
@@ -11,11 +12,25 @@ class RemoteCollection {
   final int count;
   final String coverUrl;
 
+  /// 是否公开收藏夹；接口未返回可见性字段时按公开处理。
+  final bool isPublic;
+
   bool get isUsable => id.isNotEmpty;
 
   factory RemoteCollection.fromDouyin(Map<String, dynamic> json) {
     final info = _map(json['collects_info'] ?? json['collect'] ?? json['info']);
     final data = {...json, ...info};
+    final rawSecret = data['secret'];
+    final rawStatus = data['status'];
+    final bool isPublic;
+    if (rawSecret != null) {
+      isPublic = _int(rawSecret) == 0;
+    } else if (rawStatus != null) {
+      // 抖音目录里的 status：1 视为私密（与网页端 secret=1 对应）。
+      isPublic = _int(rawStatus) != 1;
+    } else {
+      isPublic = true;
+    }
     return RemoteCollection(
       id: _text(
         data['collects_id_str'] ??
@@ -47,6 +62,7 @@ class RemoteCollection {
             data['aweme_cover'] ??
             data['first_aweme_cover'],
       ),
+      isPublic: isPublic,
     );
   }
 }

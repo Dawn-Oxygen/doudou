@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
+import '../theme/app_theme.dart';
 import '../state/app_controller.dart';
+import '../widgets/common.dart';
 import '../widgets/post_grid.dart';
 import 'settings_screen.dart';
 import 'video_feed_screen.dart';
@@ -21,6 +23,8 @@ class RemotePostsScreen extends StatelessWidget {
     required this.emptyText,
     this.actions = const [],
     this.header,
+    this.onRemovePost,
+    this.removeLabel = '移出',
   });
 
   final String title;
@@ -28,6 +32,10 @@ class RemotePostsScreen extends StatelessWidget {
   final String emptyText;
   final List<Widget> actions;
   final Widget? header;
+
+  /// 非空时每张卡片右上角提供移出操作（例如从收藏夹移出作品）。
+  final Future<void> Function(VideoPost post)? onRemovePost;
+  final String removeLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -41,6 +49,8 @@ class RemotePostsScreen extends StatelessWidget {
         emptyText: emptyText,
         header: header,
         title: title,
+        onRemovePost: onRemovePost,
+        removeLabel: removeLabel,
       ),
     );
   }
@@ -56,6 +66,8 @@ class RemotePostsView extends StatefulWidget {
     this.icon = Icons.cloud_outlined,
     this.title,
     this.errorActions = const [],
+    this.onRemovePost,
+    this.removeLabel = '移出',
   });
 
   final RemotePostsLoader loader;
@@ -64,6 +76,8 @@ class RemotePostsView extends StatefulWidget {
   final IconData icon;
   final String? title;
   final List<Widget> errorActions;
+  final Future<void> Function(VideoPost post)? onRemovePost;
+  final String removeLabel;
 
   @override
   State<RemotePostsView> createState() => _RemotePostsViewState();
@@ -144,6 +158,71 @@ class _RemotePostsViewState extends State<RemotePostsView> {
     }
   }
 
+  Future<void> _removePost(VideoPost post) async {
+    final action = widget.onRemovePost;
+    if (action == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(widget.removeLabel),
+        content: const Text('将这条作品从当前列表中移出？'),
+        actions: [
+          TextButton(
+            key: const ValueKey('post_remove_cancel'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('post_remove_confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('移出'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await action(post);
+      if (!mounted) return;
+      setState(() {
+        _posts = _posts.where((item) => item.id != post.id).toList();
+      });
+      showAppSnackBar(context, '已${widget.removeLabel}');
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '${widget.removeLabel}失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showAppSnackBar(context, '${widget.removeLabel}失败，请稍后重试');
+    }
+  }
+
+  Widget _removeButton(VideoPost post) {
+    return Tooltip(
+      message: widget.removeLabel,
+      child: Material(
+        color: AppTheme.overlayScrim,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey('post_remove_${post.id}'),
+          onTap: () => _removePost(post),
+          child: const Padding(
+            padding: EdgeInsets.all(7),
+            child: Icon(
+              Icons.playlist_remove_rounded,
+              size: 18,
+              color: AppTheme.onOverlay,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -211,8 +290,12 @@ class _RemotePostsViewState extends State<RemotePostsView> {
                         .showPostDetails,
                   ),
                   delegate: SliverChildBuilderDelegate((context, index) {
+                    final post = _posts[index];
                     return PostGridCard(
-                      post: _posts[index],
+                      post: post,
+                      overlay: widget.onRemovePost == null
+                          ? null
+                          : _removeButton(post),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => VideoFeedScreen(

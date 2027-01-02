@@ -176,6 +176,21 @@ class _FakeIm extends DouyinImApi {
       conversations;
 }
 
+class _SyncingIm extends _FakeIm {
+  _SyncingIm(super.conversations);
+
+  final List<Map<String, Object?>> settingCalls = [];
+
+  @override
+  Future<void> setConversationSetting(
+    ImConversation conversation, {
+    bool? muted,
+    bool? pinned,
+  }) async {
+    settingCalls.add({'id': conversation.id, 'muted': muted, 'pinned': pinned});
+  }
+}
+
 void main() {
   test('观看历史去重并置顶', () async {
     final controller = _controller();
@@ -486,6 +501,44 @@ void main() {
     expect(restarted.conversations.map((item) => item.id), ['b', 'a']);
     expect(restarted.conversations.first.pinned, isTrue);
     expect(restarted.conversations.first.muted, isTrue);
+  });
+
+  test('会话免打扰与置顶同步服务端，成功后移除本机覆盖', () async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final conversations = <ImConversation>[
+      ImConversation(id: 'a', shortId: BigInt.one, type: 1, name: '甲'),
+      ImConversation(id: 'b', shortId: BigInt.two, type: 1, name: '乙'),
+    ];
+    final im = _SyncingIm(conversations);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    await controller.loadConversations();
+
+    final a = controller.conversations.firstWhere((item) => item.id == 'a');
+    final b = controller.conversations.firstWhere((item) => item.id == 'b');
+    expect(await controller.setConversationPinned(b, true), isTrue);
+    expect(await controller.setConversationMuted(a, true), isTrue);
+    expect(im.settingCalls, [
+      {'id': 'b', 'muted': null, 'pinned': true},
+      {'id': 'a', 'muted': true, 'pinned': null},
+    ]);
+    expect(controller.conversations.map((item) => item.id), ['b', 'a']);
+    expect(
+      controller.conversations.firstWhere((item) => item.id == 'a').muted,
+      isTrue,
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString('im_muted_overrides')!), isEmpty);
+    expect(jsonDecode(prefs.getString('im_pinned_overrides')!), isEmpty);
   });
 
   test('折叠群聊单独加载并统计未读', () async {

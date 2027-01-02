@@ -600,17 +600,30 @@ class _ImChatScreenState extends State<ImChatScreen> {
       backgroundColor: colors.surfaceContainerLow,
       builder: (sheetContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
+          String? syncHint;
           Future<void> update({bool? muted, bool? pinned}) async {
             final next = conversation.copyWith(muted: muted, pinned: pinned);
             setSheetState(() => conversation = next);
             if (mounted) setState(() => _conversation = next);
             final controller = AppScope.of(context);
+            var synced = true;
             if (muted != null) {
-              await controller.setConversationMuted(next, muted);
+              synced =
+                  await controller.setConversationMuted(next, muted) && synced;
             }
             if (pinned != null) {
-              await controller.setConversationPinned(next, pinned);
+              synced =
+                  await controller.setConversationPinned(next, pinned) &&
+                  synced;
             }
+            if (!sheetContext.mounted) return;
+            setSheetState(() {
+              syncHint = synced
+                  ? null
+                  : controller.hasCookie
+                  ? '已在本机生效，但未能同步到抖音，请稍后重试'
+                  : '未登录抖音，仅在本机生效';
+            });
           }
 
           return SafeArea(
@@ -645,6 +658,16 @@ class _ImChatScreenState extends State<ImChatScreen> {
                       ],
                     ),
                   ),
+                  if (syncHint != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(
+                        syncHint!,
+                        key: const ValueKey('im_menu_sync_hint'),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colors.error),
+                      ),
+                    ),
                   const SizedBox(height: 12),
                   _ChatMenuCard(
                     child: ListTile(

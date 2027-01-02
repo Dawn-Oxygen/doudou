@@ -89,11 +89,15 @@ class PostGridCard extends StatelessWidget {
     required this.post,
     this.onTap,
     this.onLongPress,
+    this.overlay,
   });
 
   final VideoPost post;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+
+  /// 封面右上角的附加操作（例如从收藏夹移出）。
+  final Widget? overlay;
 
   @override
   Widget build(BuildContext context) {
@@ -164,6 +168,8 @@ class PostGridCard extends StatelessWidget {
                               : '播放',
                         ),
                       ),
+                    if (overlay != null)
+                      Positioned(right: 6, top: 6, child: overlay!),
                     Positioned(
                       left: 10,
                       bottom: 10,

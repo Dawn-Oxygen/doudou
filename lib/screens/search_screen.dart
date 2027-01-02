@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/danmaku.dart';
 import '../models/live_room.dart';
+import '../models/topic_info.dart';
 import '../models/video_post.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
@@ -17,6 +18,7 @@ import 'hot_board_screen.dart';
 import 'live_room_screen.dart';
 import 'remote_posts_screen.dart';
 import 'settings_screen.dart';
+import 'topic_screen.dart';
 
 Future<void> showSearchScreen(
   BuildContext context, {
@@ -88,7 +90,8 @@ enum SearchChannel {
   comprehensive('综合', Icons.auto_awesome_rounded),
   video('视频', Icons.play_circle_outline_rounded),
   user('用户', Icons.person_search_rounded),
-  live('直播', Icons.live_tv_rounded);
+  live('直播', Icons.live_tv_rounded),
+  topic('话题', Icons.tag_rounded);
 
   const SearchChannel(this.label, this.icon);
 
@@ -383,6 +386,11 @@ class _SearchScreenState extends State<SearchScreen>
           key: ValueKey('live|$_query'),
           keyword: _query,
         );
+      case SearchChannel.topic:
+        return _TopicSearchResults(
+          key: ValueKey('topic|$_query'),
+          keyword: _query,
+        );
     }
   }
 }
@@ -398,8 +406,8 @@ class _ChannelBar extends StatelessWidget {
     return TabBar(
       key: const ValueKey('search_channel_tabs'),
       controller: controller,
-      // 等宽四栏在 320 宽 + 放大字号下仍要放得下图标与两字标签。
-      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      // 五个等宽频道在 320 宽 + 放大字号下也要放得下图标与两字标签。
+      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
       onTap: (index) => onChanged(SearchChannel.values[index]),
       tabs: [
         for (final channel in SearchChannel.values)
@@ -409,8 +417,8 @@ class _ChannelBar extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(channel.icon, size: 18),
-                const SizedBox(width: 6),
+                Icon(channel.icon, size: 16),
+                const SizedBox(width: 4),
                 Text(channel.label),
               ],
             ),
@@ -1114,6 +1122,187 @@ class _FilterOption {
 
   final int value;
   final String label;
+}
+
+class _TopicSearchResults extends StatefulWidget {
+  const _TopicSearchResults({super.key, required this.keyword});
+
+  final String keyword;
+
+  @override
+  State<_TopicSearchResults> createState() => _TopicSearchResultsState();
+}
+
+class _TopicSearchResultsState extends State<_TopicSearchResults> {
+  final _scroll = ScrollController();
+  final _topics = <TopicInfo>[];
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  String? _error;
+  String _cursor = '0';
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.extentAfter < 400) _loadMore();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await AppScope.of(context).api
+          .searchTopicsPage(widget.keyword, cursor: '0');
+      if (!mounted) return;
+      setState(() {
+        _topics
+          ..clear()
+          ..addAll(page.items);
+        _loading = false;
+        _cursor = page.cursor ?? '';
+        _hasMore = page.hasMore && page.items.isNotEmpty && _cursor.isNotEmpty;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '话题搜索失败，请稍后重试';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore || _cursor.isEmpty) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await AppScope.of(context).api
+          .searchTopicsPage(widget.keyword, cursor: _cursor);
+      if (!mounted) return;
+      final known = _topics.map((topic) => topic.id).toSet();
+      final next = page.cursor ?? '';
+      final advanced = next.isNotEmpty && next != _cursor;
+      setState(() {
+        _topics.addAll(page.items.where((topic) => known.add(topic.id)));
+        if (advanced) _cursor = next;
+        _hasMore = page.hasMore && page.items.isNotEmpty && advanced;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const LoadingState(label: '正在搜索话题…');
+    if (_error != null) {
+      return ErrorState(
+        message: _error!,
+        onRetry: _load,
+        actions: _searchRecoveryActions(context, widget.keyword),
+      );
+    }
+    if (_topics.isEmpty) {
+      return const EmptyState(
+        icon: Icons.tag_rounded,
+        title: '没有找到相关话题',
+        message: '换个关键词，或试试搜索作品、用户与直播。',
+      );
+    }
+    return ListView.separated(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      itemCount: _topics.length + (_loadingMore ? 1 : 0),
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        if (index >= _topics.length) {
+          return const Center(
+            child: Padding(
+              padding: EdgeInsets.all(12),
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
+        final topic = _topics[index];
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        return SurfaceCard(
+          onTap: () => showTopicScreen(
+            context,
+            topicId: topic.id,
+            fallbackName: topic.name,
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
+                child: SizedBox(
+                  width: 52,
+                  height: 52,
+                  child: topic.coverUrl.isEmpty
+                      ? ColoredBox(
+                          color: colors.secondaryContainer,
+                          child: Icon(
+                            Icons.tag_rounded,
+                            color: colors.onSecondaryContainer,
+                          ),
+                        )
+                      : PostCover(url: topic.coverUrl),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '#${topic.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '抖音话题 · 查看话题作品',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, color: colors.onSurfaceVariant),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 class _SearchFilterBar extends StatelessWidget {

@@ -103,6 +103,19 @@ class UserSearchPage {
   final String searchId;
 }
 
+/// 话题 / 挑战搜索结果的一页。
+class TopicSearchPage {
+  const TopicSearchPage({
+    required this.items,
+    required this.cursor,
+    required this.hasMore,
+  });
+
+  final List<TopicInfo> items;
+  final String? cursor;
+  final bool hasMore;
+}
+
 /// 直播搜索结果的一页。
 class LiveSearchPage {
   const LiveSearchPage({
@@ -1000,6 +1013,63 @@ class DouyinWebApi {
     return page.items;
   }
 
+  /// 话题（挑战）搜索分页；需要登录 Cookie。
+  ///
+  /// 对齐 PC 端话题搜索 `/aweme/v1/web/challenge/search/`：`challenge_list[].challenge_info`
+  /// 提供 `cid` 与 `cha_name`，翻页使用 `cursor` 与 `has_more`。
+  Future<TopicSearchPage> searchTopicsPage(
+    String keyword, {
+    String? cursor,
+    int count = 10,
+  }) async {
+    _requireLogin('搜索话题');
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) {
+      return const TopicSearchPage(items: [], cursor: null, hasMore: false);
+    }
+    await _ensureSession();
+    final offset = cursor ?? '0';
+    final verifyFp = _ensureVerifyFp();
+    final data = await _searchGet(
+      '/aweme/v1/web/challenge/search/',
+      {
+        'keyword': trimmed,
+        'cursor': offset,
+        'count': '$count',
+        'search_source': 'normal_search',
+        if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
+        if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      },
+      referer:
+          'https://www.douyin.com/search/${Uri.encodeComponent(trimmed)}'
+          '?type=challenge',
+    );
+    _ensureSearchReadable(data);
+    final rows = data['challenge_list'];
+    final list = rows is List ? rows : const [];
+    final seen = <String>{};
+    final topics = <TopicInfo>[];
+    for (final row in list) {
+      if (row is! Map) continue;
+      final map = _map(row);
+      final info = _map(map['challenge_info'] ?? map['challenge'] ?? map);
+      final topic = TopicInfo.fromDouyin({
+        ...map,
+        ...info,
+        if (info['banner_list'] == null && map['banner_list'] != null)
+          'banner_list': map['banner_list'],
+      });
+      if (!topic.isUsable || !seen.add(topic.id)) continue;
+      topics.add(topic);
+    }
+    final meta = _searchMeta(data, int.tryParse(offset) ?? 0, list.length);
+    return TopicSearchPage(
+      items: topics,
+      cursor: meta.cursor,
+      hasMore: meta.hasMore && topics.isNotEmpty,
+    );
+  }
+
   /// 在直播间发言（MyDouyin `SendLiveComment`）。
   ///
   /// `/webcast/room/chat/` 只接受 `live.douyin.com/{webRid}` 房间页脚本的同源签名：
@@ -1294,7 +1364,66 @@ class DouyinWebApi {
       name: created.name == '未命名收藏夹' ? clean : created.name,
       count: created.count,
       coverUrl: created.coverUrl,
+      isPublic: public,
     );
+  }
+
+  /// 重命名收藏夹（网页端 `collects/maintain/`：action=0，参数都在 query）。
+  Future<void> renameCollectionFolder(
+    RemoteCollection folder, {
+    required String name,
+    required bool public,
+  }) async {
+    _requireLogin('收藏夹改名');
+    if (!folder.isUsable) {
+      throw const DouyinApiException('COLLECT_FOLDER_INVALID', '收藏夹信息不完整');
+    }
+    final clean = name.trim();
+    if (clean.isEmpty) {
+      throw const DouyinApiException('COLLECT_NAME_EMPTY', '收藏夹名称不能为空');
+    }
+    await _post(
+      '/aweme/v1/web/collects/maintain/',
+      {
+        'action': '0',
+        'collects_id': folder.id,
+        'collects_name': clean,
+        'secret': public ? '0' : '1',
+      },
+      write: true,
+      retryWrite: false,
+    );
+  }
+
+  /// 删除收藏夹（网页端 `collects/maintain/`：action=2，不传名称与 secret）。
+  Future<void> deleteCollectionFolder(RemoteCollection folder) async {
+    _requireLogin('删除收藏夹');
+    if (!folder.isUsable) {
+      throw const DouyinApiException('COLLECT_FOLDER_INVALID', '收藏夹信息不完整');
+    }
+    await _post(
+      '/aweme/v1/web/collects/maintain/',
+      {'action': '2', 'collects_id': folder.id},
+      write: true,
+      retryWrite: false,
+    );
+  }
+
+  /// 把作品移出指定收藏夹（`collects/video/move/` 只带来源收藏夹，不传目标）。
+  Future<void> removeFromCollectionFolder(
+    String awemeId,
+    RemoteCollection folder,
+  ) async {
+    _requireLogin('移出收藏夹');
+    if (awemeId.isEmpty || !folder.isUsable) {
+      throw const DouyinApiException('COLLECT_FOLDER_INVALID', '作品或收藏夹信息不完整');
+    }
+    await _post('/aweme/v1/web/collects/video/move/', {
+      'item_ids': awemeId,
+      'item_type': '2',
+      'from_collects_id': folder.id,
+      'collects_name': folder.name,
+    }, write: true);
   }
 
   /// 把已收藏的作品移入指定抖音收藏夹（MyDouyin `PutInCollectFolder`：
@@ -2333,10 +2462,12 @@ class DouyinWebApi {
   List<RemoteCollection> _collectionsFrom(Map<String, dynamic> data) {
     final nested = _map(data['data']);
     final candidates = <dynamic>[
+      data['collects_list'],
       data['collects'],
       data['collect_list'],
       data['collection_list'],
       data['data'],
+      nested['collects_list'],
       nested['collects'],
       nested['collect_list'],
       nested['collection_list'],

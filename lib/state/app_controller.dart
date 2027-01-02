@@ -1225,12 +1225,14 @@ class AppController extends ChangeNotifier {
       ..addAll(ordered);
   }
 
-  /// 切换会话「消息免打扰」。仅本机生效，重新加载会话后仍保留。
-  Future<void> setConversationMuted(
+  /// 切换会话「消息免打扰」：先本机生效，再同步到抖音服务端。
+  ///
+  /// 返回是否已同步到服务端；离线或未登录时保留本机覆盖，返回 false。
+  Future<bool> setConversationMuted(
     ImConversation conversation,
     bool muted,
   ) async {
-    if (conversation.id.isEmpty) return;
+    if (conversation.id.isEmpty) return false;
     _mutedOverrides[conversation.id] = muted;
     _replaceConversation(conversation.copyWith(muted: muted));
     notifyListeners();
@@ -1238,14 +1240,29 @@ class AppController extends ChangeNotifier {
       'im_muted_overrides',
       jsonEncode(_mutedOverrides),
     );
+    if (!hasCookie) return false;
+    try {
+      await im.setConversationSetting(conversation, muted: muted);
+      // 同步成功后以服务端为准，移除本机覆盖避免压住其他设备的修改。
+      _mutedOverrides.remove(conversation.id);
+      await _preferences?.setString(
+        'im_muted_overrides',
+        jsonEncode(_mutedOverrides),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
-  /// 切换会话「置顶聊天」。仅本机生效，置顶会话排在会话列表最前。
-  Future<void> setConversationPinned(
+  /// 切换会话「置顶聊天」：本机立即重排，再同步到抖音服务端。
+  ///
+  /// 返回是否已同步到服务端；失败时保留本机覆盖，返回 false。
+  Future<bool> setConversationPinned(
     ImConversation conversation,
     bool pinned,
   ) async {
-    if (conversation.id.isEmpty) return;
+    if (conversation.id.isEmpty) return false;
     _pinnedOverrides[conversation.id] = pinned;
     _replaceConversation(conversation.copyWith(pinned: pinned));
     notifyListeners();
@@ -1253,6 +1270,18 @@ class AppController extends ChangeNotifier {
       'im_pinned_overrides',
       jsonEncode(_pinnedOverrides),
     );
+    if (!hasCookie) return false;
+    try {
+      await im.setConversationSetting(conversation, pinned: pinned);
+      _pinnedOverrides.remove(conversation.id);
+      await _preferences?.setString(
+        'im_pinned_overrides',
+        jsonEncode(_pinnedOverrides),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> markConversationRead(ImConversation conversation) async {
