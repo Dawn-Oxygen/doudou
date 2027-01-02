@@ -50,6 +50,15 @@ class _LoginFakeBridge implements DouyinMobilePageBridge {
   }) async => const {'ok': true};
 
   @override
+  Future<Map<String, dynamic>> sendLiveGift({
+    required String webRid,
+    required String roomId,
+    required String giftId,
+    int giftCount = 1,
+    Map<String, String> cookies = const {},
+  }) async => const {'ok': true};
+
+  @override
   Future<bool> presentPage({
     String url = 'https://www.douyin.com/user/self',
     Map<String, String>? cookies,
