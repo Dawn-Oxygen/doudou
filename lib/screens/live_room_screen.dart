@@ -573,7 +573,7 @@ class _LiveSidePanel extends StatelessWidget {
               commentInput,
               const SizedBox(height: 8),
               Text(
-                '发言经由本机抖音窗口的房间页签名发出，仅在 Web 预览可用；送礼、点赞等能力暂未接入。',
+                '发言由抖音房间页同源签名发出：Web 预览经本机抖音窗口，App 经内置隐藏网页（需先在「设置 → 抖音网页登录与验证」登录）；送礼、点赞直播间等能力暂未接入。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                   height: 1.5,
