@@ -10,6 +10,7 @@ import '../models/im_models.dart';
 import '../models/video_post.dart';
 import '../services/douyin_im_api.dart';
 import '../services/im_media_picker.dart';
+import '../services/video_cover_generator.dart';
 import '../services/douyin_web_api.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -36,12 +37,20 @@ Future<void> showImChatScreen(
 }
 
 class ImChatScreen extends StatefulWidget {
-  const ImChatScreen({super.key, required this.conversation, this.mediaPicker});
+  const ImChatScreen({
+    super.key,
+    required this.conversation,
+    this.mediaPicker,
+    this.videoCoverGenerator,
+  });
 
   final ImConversation conversation;
 
   /// 测试可注入的媒体选择器；默认使用系统文件选择器。
   final ImMediaPicker? mediaPicker;
+
+  /// 测试可注入的视频封面生成器；默认按平台自动抽帧。
+  final ImVideoCoverGenerator? videoCoverGenerator;
 
   @override
   State<ImChatScreen> createState() => _ImChatScreenState();
@@ -60,6 +69,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
   bool _loadingMore = false;
   bool _hasMore = false;
   bool _sending = false;
+  bool _preparingCover = false;
   BigInt _next = BigInt.zero;
   String? _error;
   bool _emojiOpen = false;
@@ -393,7 +403,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty || _sending || _preparingCover) return;
     setState(() {
       _input.clear();
       _emojiOpen = false;
@@ -431,7 +441,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
               key: const ValueKey('im_media_pick_video'),
               leading: const Icon(Icons.videocam_outlined),
               title: const Text('发送视频'),
-              subtitle: const Text('发送前需要选择一张封面图'),
+              subtitle: const Text('自动提取视频画面作为封面'),
               onTap: () => Navigator.pop(sheetContext, ImMediaKind.video),
             ),
             const SizedBox(height: 8),
@@ -475,8 +485,29 @@ class _ImChatScreenState extends State<ImChatScreen> {
       showAppSnackBar(context, '视频超过 200MB，暂不支持发送');
       return;
     }
-    final cover = await _pickVideoCover(picker);
-    if (cover == null || cover.bytes.isEmpty || !mounted) return;
+    setState(() => _preparingCover = true);
+    Uint8List? coverBytes;
+    try {
+      coverBytes = await (widget.videoCoverGenerator ?? generateVideoCover)(
+        media.bytes,
+        media.name,
+      );
+    } catch (_) {
+      coverBytes = null;
+    }
+    if (!mounted) return;
+    setState(() => _preparingCover = false);
+    var coverName = 'cover.jpg';
+    if (coverBytes == null || coverBytes.isEmpty) {
+      if (mounted) {
+        showAppSnackBar(context, '自动生成视频封面失败，请手动选择一张封面图');
+      }
+      final cover = await _pickVideoCover(picker);
+      if (cover == null || cover.bytes.isEmpty || !mounted) return;
+      coverBytes = cover.bytes;
+      coverName = cover.name;
+    }
+    final preview = coverBytes;
     await _sendMediaMessage(
       type: 30,
       content: <String, Object?>{
@@ -485,13 +516,13 @@ class _ImChatScreenState extends State<ImChatScreen> {
         'cover_url': '',
         'content_title': '',
       },
-      localPreview: cover.bytes,
+      localPreview: preview,
       send: (controller) => controller.im.sendVideo(
         _conversation,
         media.bytes,
-        coverBytes: cover.bytes,
+        coverBytes: preview,
         fileName: media.name,
-        coverName: cover.name,
+        coverName: coverName,
       ),
     );
   }
@@ -502,7 +533,7 @@ class _ImChatScreenState extends State<ImChatScreen> {
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.videocam_outlined),
         title: const Text('选择视频封面'),
-        content: const Text('抖音 PC 端发送视频消息需要一张封面图，请从相册选择图片作为封面。'),
+        content: const Text('自动提取封面失败，请从相册选择一张图片作为封面。抖音 PC 端发送视频消息需要封面图。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext, false),
@@ -1069,11 +1100,19 @@ class _ImChatScreenState extends State<ImChatScreen> {
                   ),
                   IconButton(
                     key: const ValueKey('im_media_button'),
-                    onPressed: _sending ? null : _showMediaSheet,
-                    tooltip: '发送图片或视频',
+                    onPressed: _sending || _preparingCover
+                        ? null
+                        : _showMediaSheet,
+                    tooltip: _preparingCover ? '正在生成视频封面…' : '发送图片或视频',
                     visualDensity: VisualDensity.compact,
                     color: colors.onSurfaceVariant,
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    icon: _preparingCover
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add_photo_alternate_outlined),
                   ),
                   IconButton(
                     key: const ValueKey('im_emoji_sticker_button'),

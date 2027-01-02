@@ -8,6 +8,7 @@ import 'package:doudou/screens/im_chat_screen.dart';
 import 'package:doudou/services/douyin_im_api.dart';
 import 'package:doudou/services/douyin_web_api.dart';
 import 'package:doudou/services/im_media_picker.dart';
+import 'package:doudou/services/video_cover_generator.dart';
 import 'package:doudou/state/app_controller.dart';
 import 'package:doudou/theme/app_theme.dart';
 import 'package:doudou/widgets/im_emoji_panel.dart';
@@ -143,6 +144,7 @@ Future<void> _pumpChat(
   AppController controller,
   ImConversation conversation, {
   ImMediaPicker? mediaPicker,
+  ImVideoCoverGenerator? videoCoverGenerator,
 }) async {
   await tester.pumpWidget(
     AppScope(
@@ -152,6 +154,7 @@ Future<void> _pumpChat(
         home: ImChatScreen(
           conversation: conversation,
           mediaPicker: mediaPicker,
+          videoCoverGenerator: videoCoverGenerator,
         ),
       ),
     ),
@@ -730,7 +733,71 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('发送视频需先选择封面图并本地展示封面', (tester) async {
+  testWidgets('发送视频自动抽取封面并本地展示封面', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
+    });
+    final im = _ChatIm(latestFirst: true);
+    final controller = AppController(
+      api: DouyinWebApi(
+        client: MockClient((_) async => http.Response('{}', 404)),
+      ),
+      im: im,
+    );
+    addTearDown(controller.dispose);
+    await controller.init();
+    final imageBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
+      '+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    );
+    final videoBytes = Uint8List.fromList([0, 1, 2, 3, 4]);
+    final requestedKinds = <ImMediaKind>[];
+    Uint8List? coveredVideo;
+    String? coveredName;
+
+    await _pumpChat(
+      tester,
+      controller,
+      _conversation(),
+      mediaPicker: (kind) async {
+        requestedKinds.add(kind);
+        if (kind == ImMediaKind.video) {
+          return PickedImMedia(name: 'clip.mp4', bytes: videoBytes);
+        }
+        return PickedImMedia(name: 'manual-cover.png', bytes: imageBytes);
+      },
+      videoCoverGenerator: (bytes, name) async {
+        coveredVideo = bytes;
+        coveredName = name;
+        return imageBytes;
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('im_media_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('im_media_pick_video')));
+    await tester.pumpAndSettle();
+
+    // 自动抽帧成功时不再弹窗要求手选封面。
+    expect(find.text('选择视频封面'), findsNothing);
+    expect(requestedKinds, [ImMediaKind.video]);
+    expect(coveredVideo, videoBytes);
+    expect(coveredName, 'clip.mp4');
+    expect(im.sentVideos, hasLength(1));
+    expect(im.sentVideos.single['bytes'], videoBytes);
+    expect(im.sentVideos.single['cover'], imageBytes);
+    expect(im.sentVideos.single['name'], 'clip.mp4');
+    expect(im.sentVideos.single['coverName'], 'cover.jpg');
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is MemoryImage,
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('自动抽取封面失败时回退手动选择封面', (tester) async {
     SharedPreferences.setMockInitialValues({
       'douyin_cookie': 'ttwid=user-ttwid; sessionid=user-session',
     });
@@ -759,8 +826,9 @@ void main() {
         if (kind == ImMediaKind.video) {
           return PickedImMedia(name: 'clip.mp4', bytes: videoBytes);
         }
-        return PickedImMedia(name: 'cover.png', bytes: imageBytes);
+        return PickedImMedia(name: 'manual-cover.png', bytes: imageBytes);
       },
+      videoCoverGenerator: (_, _) async => null,
     );
 
     await tester.tap(find.byKey(const ValueKey('im_media_button')));
@@ -773,10 +841,8 @@ void main() {
 
     expect(requestedKinds, [ImMediaKind.video, ImMediaKind.image]);
     expect(im.sentVideos, hasLength(1));
-    expect(im.sentVideos.single['bytes'], videoBytes);
     expect(im.sentVideos.single['cover'], imageBytes);
-    expect(im.sentVideos.single['name'], 'clip.mp4');
-    expect(im.sentVideos.single['coverName'], 'cover.png');
+    expect(im.sentVideos.single['coverName'], 'manual-cover.png');
     expect(
       find.byWidgetPredicate(
         (widget) => widget is Image && widget.image is MemoryImage,
