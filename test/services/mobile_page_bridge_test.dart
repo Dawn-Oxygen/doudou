@@ -18,6 +18,8 @@ class _FakeMobileBridge implements DouyinMobilePageBridge {
   final List<Map<String, dynamic>> sent = [];
   final List<Map<String, dynamic>> liveComments = [];
   Map<String, dynamic>? liveReply;
+  final List<Map<String, dynamic>> liveLikes = [];
+  Map<String, dynamic>? liveLikeReply;
   bool presentResult = true;
   int presentCalls = 0;
   bool disposed = false;
@@ -70,6 +72,22 @@ class _FakeMobileBridge implements DouyinMobilePageBridge {
           'ok': true,
           'message': {'id': 'live-1', 'nickname': '我', 'content': content},
         };
+  }
+
+  @override
+  Future<Map<String, dynamic>> sendLiveLike({
+    required String webRid,
+    required String roomId,
+    int count = 1,
+    Map<String, String> cookies = const {},
+  }) async {
+    liveLikes.add({
+      'webRid': webRid,
+      'roomId': roomId,
+      'count': count,
+      'cookies': cookies,
+    });
+    return liveLikeReply ?? {'ok': true};
   }
 
   @override
@@ -398,5 +416,120 @@ void main() {
       'body': '<html>not json</html>',
     }, '你好');
     expect(badBody['code'], 'LIVE_COMMENT_UNCONFIRMED');
+  });
+
+  test('内置 WebView 桥点赞直播间走房间页签名，不发页面服务请求', () async {
+    var httpCalls = 0;
+    final api = DouyinWebApi(
+      client: MockClient((request) async {
+        httpCalls++;
+        return _jsonResponse({'status_code': 0});
+      }),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge();
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await api.likeLiveRoom(
+      const LiveRoom(
+        id: '7000000000000000001',
+        title: '直播间',
+        webRid: '615189692839',
+      ),
+      count: 3,
+    );
+
+    expect(httpCalls, 0);
+    expect(bridge.liveLikes, hasLength(1));
+    final call = bridge.liveLikes.single;
+    expect(call['webRid'], '615189692839');
+    expect(call['roomId'], '7000000000000000001');
+    expect(call['count'], 3);
+    expect((call['cookies'] as Map)['sessionid'], 'user-session');
+  });
+
+  test('内置 WebView 桥点赞失败时透出抖音给出的原因', () async {
+    final api = DouyinWebApi(
+      client: MockClient((_) async => throw StateError('should not request')),
+      signer: DouyinSigner(random: () => 0.5, clock: () => 1793923200000),
+    );
+    addTearDown(api.close);
+    final bridge = _FakeMobileBridge()
+      ..liveLikeReply = {
+        'ok': false,
+        'code': 'LIVE_LIKE_70001',
+        'message': '操作太频繁，请稍后再试',
+      };
+    api.mobilePageBridge = bridge;
+    api.setUserCookie('ttwid=t1; sessionid=user-session');
+
+    await expectLater(
+      api.likeLiveRoom(
+        const LiveRoom(id: '7000000000000000001', title: '直播间', webRid: '615'),
+      ),
+      throwsA(
+        isA<DouyinApiException>()
+            .having((e) => e.code, 'code', 'LIVE_LIKE_70001')
+            .having((e) => e.message, 'message', '操作太频繁，请稍后再试'),
+      ),
+    );
+  });
+
+  test('直播间点赞脚本携带表单参数、CSRF 头与房间信息', () {
+    final script = buildInAppLiveLikeJs(
+      requestId: 5,
+      webRid: '615189692839',
+      roomId: '7001',
+      count: 3,
+    );
+    expect(script, contains('window["DoudouPageBridge"]'));
+    expect(script, contains("'/webcast/room/like/'"));
+    expect(script, contains("'x-secsdk-csrf-request'"));
+    expect(script, contains("'x-ware-csrf-token'"));
+    expect(script, contains("'x-secsdk-csrf-token'"));
+    expect(script, contains("application/x-www-form-urlencoded"));
+    expect(script, contains('615189692839'));
+    expect(script, contains('7001'));
+    expect(script, contains('String(likeCount)'));
+  });
+
+  test('直播间点赞回传解析与页面桥一致', () {
+    final ok = parseInAppLiveLikeReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 0}),
+    });
+    expect(ok['ok'], isTrue);
+
+    final ready = parseInAppLiveLikeReply({'error': '直播间页面还没准备好，请稍后再试'});
+    expect(ready['code'], 'LIVE_PAGE_NOT_READY');
+
+    final timeout = parseInAppLiveLikeReply({'http': 0, 'body': ''});
+    expect(timeout['code'], 'LIVE_LIKE_UNCONFIRMED');
+
+    final prompt = parseInAppLiveLikeReply({
+      'http': 200,
+      'body': jsonEncode({
+        'status_code': 70001,
+        'data': {'toast': '操作太频繁，请稍后再试'},
+      }),
+    });
+    expect(prompt['code'], 'LIVE_LIKE_70001');
+    expect(prompt['message'], '操作太频繁，请稍后再试');
+
+    final generic = parseInAppLiveLikeReply({
+      'http': 200,
+      'body': jsonEncode({'status_code': 8}),
+    });
+    expect(generic['ok'], isFalse);
+    expect(generic['code'], 'LIVE_LIKE_8');
+    expect(generic['message'], contains('抖音未接受点赞（8）'));
+
+    final badBody = parseInAppLiveLikeReply({
+      'http': 200,
+      'body': '<html>not json</html>',
+    });
+    expect(badBody['code'], 'LIVE_LIKE_UNCONFIRMED');
   });
 }

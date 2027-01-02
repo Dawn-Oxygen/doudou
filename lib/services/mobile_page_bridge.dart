@@ -37,6 +37,18 @@ abstract class DouyinMobilePageBridge {
     Map<String, String> cookies = const {},
   });
 
+  /// 给直播间点赞：同样需要房间页同源签名（`/webcast/room/like/`），
+  /// 桥会临时导航到房间页、等页面脚本就绪后发一次请求并回到普通抖音页。
+  ///
+  /// 返回结构与 `/__douyin/page/live_like` 一致：
+  /// 成功 `{ok: true}`，失败 `{ok: false, code, message}`。
+  Future<Map<String, dynamic>> sendLiveLike({
+    required String webRid,
+    required String roomId,
+    int count = 1,
+    Map<String, String> cookies = const {},
+  });
+
   /// 弹出可见的内置抖音 WebView 供用户登录或完成滑块验证。
   /// 返回用户是否点了「完成」（而非直接关闭取消）。
   Future<bool> presentPage({

@@ -25,6 +25,10 @@ class LiveRoom {
     this.flvUrl = '',
     this.hlsMap = const {},
     this.flvMap = const {},
+    this.ownerSecUid = '',
+    this.ownerUid = '',
+    this.followStatus = 0,
+    this.likeCount = 0,
   });
 
   final String id;
@@ -38,6 +42,16 @@ class LiveRoom {
   final String flvUrl;
   final Map<String, String> hlsMap;
   final Map<String, String> flvMap;
+
+  /// 主播的 sec_uid 与数字 uid；关注主播需要它们。
+  final String ownerSecUid;
+  final String ownerUid;
+
+  /// 主播关注状态：0 未关注，1 已关注，2 互关（接口未返回时为 0）。
+  final int followStatus;
+
+  /// 直播间累计点赞数（接口未返回时为 0）。
+  final int likeCount;
 
   bool get isUsable =>
       id.isNotEmpty && (hlsUrl.isNotEmpty || flvUrl.isNotEmpty);
@@ -111,6 +125,11 @@ class LiveRoom {
       flvUrl: _pick(flvMap) ?? '${streamMap['rtmp_pull_url'] ?? ''}',
       hlsMap: hlsMap,
       flvMap: flvMap,
+      ownerSecUid:
+          _id(ownerMap['sec_uid']) ?? _id(ownerMap['sec_user_id']) ?? '',
+      ownerUid: _id(ownerMap['id_str']) ?? _id(ownerMap['id']) ?? '',
+      followStatus: _int(ownerMap['follow_status'] ?? json['follow_status']),
+      likeCount: _int(statsMap['like_count'] ?? json['like_count']),
     );
   }
 

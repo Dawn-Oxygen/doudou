@@ -1158,6 +1158,83 @@ class DouyinWebApi {
     );
   }
 
+  /// 给直播间点赞（`/webcast/room/like/`，单次 count 默认 1）。
+  ///
+  /// 与直播发言相同，只接受 `live.douyin.com/{webRid}` 房间页同源签名：
+  /// Web 端走本机抖音窗口页面桥（`/__douyin/page/live_like`），
+  /// App 端走内置隐藏 WebView 桥；都不回落直连、不重试。
+  Future<void> likeLiveRoom(LiveRoom room, {int count = 1}) async {
+    _requireLogin('点赞直播间');
+    final n = count.clamp(1, 50);
+    if (room.webRid.isEmpty || room.id.isEmpty || room.id == '0') {
+      throw const DouyinApiException('LIVE_ROOM_INVALID', '直播间信息还没准备好');
+    }
+    final mobileBridge = mobilePageBridge;
+    if (!pageBridgeAvailable && mobileBridge == null) {
+      throw const DouyinApiException(
+        'BRIDGE_UNAVAILABLE',
+        '点赞直播间需要抖音页面签名：请在 App 的「设置 → 账号与登录 → 抖音网页登录与验证」打开内置网页登录，或使用 Web 预览配合本机抖音窗口',
+      );
+    }
+    Map<String, dynamic>? data;
+    if (mobileBridge != null) {
+      try {
+        data = await mobileBridge.sendLiveLike(
+          webRid: room.webRid,
+          roomId: room.id,
+          count: n,
+          cookies: sessionCookieMap(),
+        );
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能通过内置抖音网页完成点赞：请确认「设置 → 账号与登录 → 抖音网页登录与验证」可用且已登录后重试',
+        );
+      }
+    } else {
+      final http.Response response;
+      try {
+        response = await _client
+            .post(
+              Uri.parse('$_baseUrl/__douyin/page/live_like'),
+              headers: const {'content-type': 'application/json'},
+              body: jsonEncode({
+                'webRid': room.webRid,
+                'roomId': room.id,
+                'count': n,
+                'cookies': sessionCookieMap(),
+              }),
+            )
+            .timeout(const Duration(seconds: 45));
+      } catch (_) {
+        throw const DouyinApiException(
+          'BRIDGE_UNAVAILABLE',
+          '未能连接抖音窗口，请确认 Web 服务在本机运行且已安装 Edge/Chrome',
+        );
+      }
+      _absorbResponseCookies(response, fromPageBridge: true);
+      try {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic>) data = decoded;
+      } catch (_) {}
+      if (response.statusCode != 200 || data == null) {
+        final message = data?['message'];
+        throw DouyinApiException(
+          'LIVE_LIKE_FAILED',
+          message is String && message.isNotEmpty
+              ? message
+              : '点赞直播间失败（HTTP ${response.statusCode}），请稍后重试',
+        );
+      }
+    }
+    if (data['ok'] != true) {
+      throw DouyinApiException(
+        '${data['code'] ?? 'LIVE_LIKE_FAILED'}',
+        '${data['message'] ?? '抖音未接受这次点赞，请稍后重试'}',
+      );
+    }
+  }
+
   /// 通知中心。
   ///
   /// [group] 取抖音真实的 `notice_group`：700 全部 / 401 粉丝 / 601 @我 /

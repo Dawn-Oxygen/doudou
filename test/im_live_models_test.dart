@@ -63,10 +63,14 @@ void main() {
         'owner': {
           'nickname': '主播',
           'web_rid': '123456',
+          'id_str': '123456789',
+          'sec_uid': 'MS4wLjABAAAAowner',
+          'follow_status': 1,
           'avatar_thumb': {
             'url_list': ['https://example.com/avatar.webp'],
           },
         },
+        'stats': {'like_count': 4200},
         'user_count': 518,
         'stream_url': {
           'hls_pull_url_map': {
@@ -82,6 +86,10 @@ void main() {
       expect(room.viewers, 518);
       expect(room.cover, 'https://example.com/cover.webp');
       expect(room.avatar, 'https://example.com/avatar.webp');
+      expect(room.ownerUid, '123456789');
+      expect(room.ownerSecUid, 'MS4wLjABAAAAowner');
+      expect(room.followStatus, 1);
+      expect(room.likeCount, 4200);
       expect(room.isUsable, isTrue);
       expect(room.streamUrls().first, 'https://example.com/hd1.m3u8');
       expect(room.streamUrls().contains('https://example.com/hd1.flv'), isTrue);

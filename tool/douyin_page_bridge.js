@@ -911,6 +911,161 @@ class DouyinPageBridge {
     };
   }
 
+  // 在直播房间页点赞：/webcast/room/like/ 需要房间页同源签名 + CSRF 头。
+  // 与发言共用同一套流程：临时导航到房间页、等 bdms 就绪、发一次请求后回到主站。
+  async sendLiveLike({ webRid, roomId, count = 1, cookies = {} }) {
+    return this.runExclusive(async () => {
+      const rid = String(webRid || '').trim();
+      const room = String(roomId || '').trim();
+      const n = Math.max(1, Math.min(50, Number.parseInt(count, 10) || 1));
+      if (!rid || !/^\d+$/.test(rid) || !/^\d+$/.test(room) || room === '0') {
+        return { ok: false, code: 'LIVE_ROOM_INVALID', message: '直播间信息还没准备好' };
+      }
+      const baseCookies = await this._syncBefore(cookies);
+      const roomUrl = `https://live.douyin.com/${rid}`;
+      const roomPath = `/${rid}`;
+      let onRoom = false;
+      try {
+        const href = String(await this.cdp.evaluate('location.href', 5000) || '');
+        const u = new URL(href);
+        onRoom = u.origin === 'https://live.douyin.com' && u.pathname.replace(/\/+$/, '') === roomPath;
+      } catch (_) {}
+      if (!onRoom) {
+        try {
+          await this.cdp.send('Page.navigate', { url: roomUrl });
+          await this._waitForDocument(15000);
+        } catch (_) {}
+      }
+      let ready = false;
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        try {
+          const state = await this.cdp.evaluate(`(() => {
+  document.querySelectorAll('video,audio').forEach((m) => { m.muted = true; try { m.pause(); } catch (_) {} });
+  return JSON.stringify({
+    ready: location.origin === 'https://live.douyin.com' &&
+      location.pathname.replace(/\\/+$/, '') === ${JSON.stringify(roomPath)} &&
+      document.readyState !== 'loading' &&
+      typeof window.bdms === 'object',
+  });
+})()`, 5000);
+          if (JSON.parse(state || '{}').ready) {
+            ready = true;
+            break;
+          }
+        } catch (_) {}
+        await sleep(300);
+      }
+      if (!ready) {
+        await this._leaveLiveRoom();
+        return { ok: false, code: 'LIVE_PAGE_NOT_READY', message: '直播间页面还没准备好，请稍后再试' };
+      }
+      const args = JSON.stringify([rid, room, n]);
+      const expression = `(async () => {
+  const [webRID, roomID, likeCount] = ${args};
+  document.querySelectorAll('video,audio').forEach((m) => { m.muted = true; try { m.pause(); } catch (_) {} });
+  const path = location.pathname.replace(/\\/+$/, '');
+  if (location.origin !== 'https://live.douyin.com' || path !== '/' + webRID ||
+      document.readyState === 'loading' || typeof window.bdms !== 'object') {
+    return { error: '直播间还没准备好，请稍后再试' };
+  }
+  const url = new URL('/webcast/room/like/', location.origin);
+  url.search = new URLSearchParams({
+    aid: '6383', app_name: 'douyin_web', live_id: '1', device_platform: 'web',
+    language: navigator.language, enter_from: 'web_live',
+    cookie_enabled: navigator.cookieEnabled, screen_width: screen.width, screen_height: screen.height,
+    browser_language: navigator.language, browser_platform: navigator.platform,
+    browser_name: 'Mozilla', browser_version: navigator.appVersion || '',
+    room_id: roomID, count: String(likeCount),
+  });
+  const csrf = await new Promise((resolve) => {
+    try {
+      const head = new XMLHttpRequest();
+      head.open('HEAD', url.href);
+      head.withCredentials = true;
+      head.timeout = 5000;
+      head.setRequestHeader('x-secsdk-csrf-request', '1');
+      head.setRequestHeader('x-secsdk-csrf-version', '1.2.22');
+      head.onload = () => {
+        const raw = head.getResponseHeader('x-ware-csrf-token') || '';
+        const parts = raw.split(',');
+        resolve(parts.length > 1 ? parts[1].trim() : '');
+      };
+      head.onerror = head.ontimeout = head.onabort = () => resolve('');
+      head.send();
+    } catch (_) {
+      resolve('');
+    }
+  });
+  return await new Promise((resolve) => {
+    const req = new XMLHttpRequest();
+    req.open('POST', url.href);
+    req.withCredentials = true;
+    req.timeout = 8000;
+    req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    if (csrf) req.setRequestHeader('x-secsdk-csrf-token', csrf);
+    req.onload = () => resolve({ http: req.status, body: req.responseText });
+    req.onerror = req.ontimeout = req.onabort = () => resolve({});
+    req.send('');
+  });
+})()`;
+      let reply = null;
+      try {
+        reply = await this.cdp.evaluate(expression, 20000);
+      } catch (_) {
+        reply = null;
+      }
+      const result = this._parseLiveLikeReply(reply);
+      await this._leaveLiveRoom();
+      const updated = await this._syncAfter(baseCookies);
+      return { ...result, cookies: updated };
+    });
+  }
+
+  _parseLiveLikeReply(reply) {
+    const unconfirmed = (detail) => {
+      console.warn(`[page-bridge] live like unconfirmed: ${detail}`);
+      return {
+        ok: false,
+        code: 'LIVE_LIKE_UNCONFIRMED',
+        message: '没收到抖音的点赞确认，请稍后重试',
+      };
+    };
+    if (!reply || typeof reply !== 'object') return unconfirmed('empty reply');
+    if (reply.error) {
+      return { ok: false, code: 'LIVE_PAGE_NOT_READY', message: String(reply.error) };
+    }
+    if (!reply.http) return unconfirmed('network error or timeout');
+    let data;
+    try {
+      data = JSON.parse(reply.body || '');
+    } catch (_) {
+      return unconfirmed(`HTTP ${reply.http} non-JSON body`);
+    }
+    if (reply.http !== 200 || !data || typeof data !== 'object' || typeof data.status_code !== 'number') {
+      return unconfirmed(`HTTP ${reply.http} status_code=${data && data.status_code}`);
+    }
+    if (data.status_code !== 0) {
+      const info = data.data && typeof data.data === 'object' ? data.data : data;
+      for (const field of ['prompts', 'toast']) {
+        const reason = typeof info[field] === 'string' ? info[field].trim() : '';
+        if (reason) {
+          return {
+            ok: false,
+            code: `LIVE_LIKE_${data.status_code}`,
+            message: [...reason].slice(0, 100).join(''),
+          };
+        }
+      }
+      return {
+        ok: false,
+        code: `LIVE_LIKE_${data.status_code}`,
+        message: `抖音未接受点赞（${data.status_code}）`,
+      };
+    }
+    return { ok: true };
+  }
+
   // 在页面里执行一次官方 fetch，并由抖音自己的脚本完成签名与安全头注入。
   async fetchInPage(options) {
     return this.runExclusive(async () => {

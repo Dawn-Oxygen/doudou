@@ -40,6 +40,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   final List<LiveChatMessage> _chatMessages = <LiveChatMessage>[];
   final _commentController = TextEditingController();
   bool _sendingComment = false;
+  bool _liking = false;
+  int? _likeCount;
+  bool _followingBusy = false;
 
   @override
   void initState() {
@@ -106,6 +109,136 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       setState(() => _sendingComment = false);
       showAppSnackBar(context, '直播发言失败，请稍后重试');
     }
+  }
+
+  String get _hostId {
+    final room = widget.room;
+    if (room.ownerSecUid.isNotEmpty) return room.ownerSecUid;
+    return room.ownerUid;
+  }
+
+  Future<void> _toggleFollow(AppController app) async {
+    if (_followingBusy) return;
+    if (!app.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    final room = widget.room;
+    if (_hostId.isEmpty) {
+      showAppSnackBar(context, '没有获取到主播信息，暂时无法关注');
+      return;
+    }
+    setState(() => _followingBusy = true);
+    final ok = await app.toggleAuthorFollow(
+      _hostId,
+      uid: room.ownerUid,
+      followStatus: room.followStatus,
+    );
+    if (!mounted) return;
+    setState(() => _followingBusy = false);
+    if (!ok) {
+      showAppSnackBar(context, app.interactionError ?? '关注失败，请稍后重试');
+    }
+  }
+
+  Future<void> _likeRoom() async {
+    if (_liking) return;
+    final app = AppScope.of(context);
+    if (!app.hasCookie) {
+      await showLoginSheet(context);
+      return;
+    }
+    if (!app.api.pageBridgeAvailable && app.api.mobilePageBridge == null) {
+      showAppSnackBar(
+        context,
+        '点赞直播间需要抖音页面签名：请在「设置 → 账号与登录 → 抖音网页登录与验证」打开内置网页登录，或使用 Web 预览配合本机抖音窗口',
+      );
+      return;
+    }
+    setState(() => _liking = true);
+    try {
+      await app.api.likeLiveRoom(widget.room);
+      if (!mounted) return;
+      setState(() {
+        _liking = false;
+        _likeCount = (_likeCount ?? widget.room.likeCount) + 1;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _liking = false);
+      showAppSnackBar(
+        context,
+        error.message.isEmpty ? '点赞直播间失败，请稍后重试' : error.message,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _liking = false);
+      showAppSnackBar(context, '点赞直播间失败，请稍后重试');
+    }
+  }
+
+  Widget _buildFollowButton(AppController app) {
+    final room = widget.room;
+    final following = app.isFollowingAuthor(
+      _hostId,
+      followStatus: room.followStatus,
+    );
+    return FilledButton.icon(
+      key: const ValueKey('live_follow'),
+      onPressed: _followingBusy || _hostId.isEmpty
+          ? null
+          : () => _toggleFollow(app),
+      style: FilledButton.styleFrom(
+        backgroundColor: following ? AppTheme.overlayScrim : AppTheme.like,
+        foregroundColor: AppTheme.onOverlay,
+        disabledBackgroundColor: AppTheme.overlayScrim,
+        disabledForegroundColor: AppTheme.onOverlayVariant,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: const Size(0, 34),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+      ),
+      icon: _followingBusy
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppTheme.onOverlay,
+              ),
+            )
+          : Icon(following ? Icons.check_rounded : Icons.add_rounded, size: 16),
+      label: Text(following ? '已关注' : '关注'),
+    );
+  }
+
+  Widget _buildLikeButton() {
+    final likes = _likeCount ?? widget.room.likeCount;
+    return OutlinedButton.icon(
+      key: const ValueKey('live_like'),
+      onPressed: _liking ? null : _likeRoom,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppTheme.onOverlay,
+        disabledForegroundColor: AppTheme.onOverlayVariant,
+        backgroundColor: AppTheme.overlayScrim,
+        side: const BorderSide(color: AppTheme.overlayScrim),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: const Size(0, 34),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+      ),
+      icon: _liking
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppTheme.onOverlay,
+              ),
+            )
+          : const Icon(Icons.favorite_rounded, size: 16, color: AppTheme.like),
+      label: Text(likes > 0 ? '点赞 ${formatCount(likes)}' : '点赞'),
+    );
   }
 
   Widget _buildCommentInput(BuildContext context, {bool onMedia = true}) {
@@ -239,6 +372,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   Widget build(BuildContext context) {
     final room = widget.room;
     final theme = Theme.of(context);
+    final app = AppScope.of(context);
     return Scaffold(
       backgroundColor: AppTheme.mediaSurface,
       body: LayoutBuilder(
@@ -272,7 +406,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 Positioned(
                   left: 16,
                   right: 56,
-                  bottom: 152,
+                  bottom: 200,
                   child: IgnorePointer(
                     child: GlassPanel(
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -405,6 +539,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                             color: AppTheme.onOverlay,
                             icon: const Icon(Icons.open_in_new_rounded),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          _buildFollowButton(app),
+                          const SizedBox(width: 8),
+                          _buildLikeButton(),
+                          const Spacer(),
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -573,7 +716,7 @@ class _LiveSidePanel extends StatelessWidget {
               commentInput,
               const SizedBox(height: 8),
               Text(
-                '发言由抖音房间页同源签名发出：Web 预览经本机抖音窗口，App 经内置隐藏网页（需先在「设置 → 抖音网页登录与验证」登录）；送礼、点赞直播间等能力暂未接入。',
+                '发言与点赞直播间由抖音房间页同源签名发出：Web 预览经本机抖音窗口，App 经内置隐藏网页（需先在「设置 → 抖音网页登录与验证」登录）；送礼暂未接入。',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                   height: 1.5,
