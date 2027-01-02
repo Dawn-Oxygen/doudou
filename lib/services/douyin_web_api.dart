@@ -131,6 +131,57 @@ class LiveSearchPage {
   final String searchId;
 }
 
+/// 音乐搜索结果的一页。
+class MusicSearchPage {
+  const MusicSearchPage({
+    required this.items,
+    required this.cursor,
+    required this.hasMore,
+    this.searchId = '',
+  });
+
+  final List<MusicInfo> items;
+  final String? cursor;
+  final bool hasMore;
+  final String searchId;
+}
+
+/// 搜索结果里的合集卡片摘要：卡片本身携带合集元信息与首屏作品预览。
+class MixSummary {
+  const MixSummary({
+    required this.id,
+    required this.name,
+    required this.coverUrl,
+    required this.postCount,
+    this.author,
+    this.previewPosts = const [],
+  });
+
+  final String id;
+  final String name;
+  final String coverUrl;
+  final int postCount;
+  final VideoAuthor? author;
+
+  /// 卡片里携带的 `mix_items` 作品，用于合集页首屏。
+  final List<VideoPost> previewPosts;
+}
+
+/// 合集搜索结果的一页。
+class MixSearchPage {
+  const MixSearchPage({
+    required this.items,
+    required this.cursor,
+    required this.hasMore,
+    this.searchId = '',
+  });
+
+  final List<MixSummary> items;
+  final String? cursor;
+  final bool hasMore;
+  final String searchId;
+}
+
 /// 直接访问抖音 Web 端 `aweme/v1/web` 接口。
 ///
 /// 通过 ttwid / msToken / webid 建立匿名会话，并为每个请求生成
@@ -1011,6 +1062,230 @@ class DouyinWebApi {
       searchId: searchId,
     );
     return page.items;
+  }
+
+  /// 音乐垂类搜索分页；需要登录 Cookie。
+  ///
+  /// 音乐走综合搜索接口并指定 `search_channel=aweme_music`，命中卡片在
+  /// `music_info` 里携带与 `music/detail` 一致的音乐 JSON。
+  Future<MusicSearchPage> searchMusicPage(
+    String keyword, {
+    String? cursor,
+    int count = 15,
+    String searchId = '',
+  }) async {
+    _requireLogin('搜索音乐');
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) {
+      return const MusicSearchPage(items: [], cursor: null, hasMore: false);
+    }
+    await _ensureSession();
+    final offset = cursor ?? '0';
+    final verifyFp = _ensureVerifyFp();
+    final data = await _searchGet(
+      '/aweme/v1/web/general/search/single/',
+      {
+        'search_channel': 'aweme_music',
+        'keyword': trimmed,
+        'search_source': 'normal_search',
+        'query_correct_type': '1',
+        'is_filter_search': '0',
+        'from_group_id': '',
+        'offset': offset,
+        'count': '$count',
+        'list_type': 'single',
+        if (searchId.isNotEmpty) 'search_id': searchId,
+        if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
+        if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      },
+      referer:
+          'https://www.douyin.com/search/${Uri.encodeComponent(trimmed)}'
+          '?type=music',
+    );
+    _ensureSearchReadable(data);
+    final rows = <Object?>[
+      if (data['data'] is List) ...(data['data'] as List),
+      if (data['data_list'] is List) ...(data['data_list'] as List),
+    ];
+    final seen = <String>{};
+    final musics = <MusicInfo>[];
+    void collect(Object? value, int depth) {
+      if (depth > 3 || value is! Map) return;
+      final info = value['music_info'] ?? value['music'];
+      if (info is Map) {
+        final music = MusicInfo.fromDouyin(_map(info));
+        if (music.id.isNotEmpty && seen.add(music.id)) musics.add(music);
+      }
+      // 个别卡片把音乐包在 deep 结构里，浅层递归兜底。
+      for (final key in ['data', 'aweme_list', 'card_info']) {
+        if (value[key] != null) collect(value[key], depth + 1);
+      }
+    }
+
+    for (final row in rows) {
+      collect(row, 0);
+    }
+    final meta = _searchMeta(data, int.tryParse(offset) ?? 0, musics.length);
+    return MusicSearchPage(
+      items: musics,
+      cursor: meta.cursor,
+      hasMore: meta.hasMore && musics.isNotEmpty,
+      searchId: meta.searchId,
+    );
+  }
+
+  /// 合集垂类搜索分页；需要登录 Cookie。
+  ///
+  /// 综合搜索天然携带合集卡片（`aweme_mix_info`），合集频道复用该接口并
+  /// 只提取合集摘要，保证与综合搜索同一套签名与游标协议。
+  Future<MixSearchPage> searchMixPage(
+    String keyword, {
+    String? cursor,
+    int count = 15,
+    String searchId = '',
+  }) async {
+    _requireLogin('搜索合集');
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) {
+      return const MixSearchPage(items: [], cursor: null, hasMore: false);
+    }
+    await _ensureSession();
+    final offset = cursor ?? '0';
+    final verifyFp = _ensureVerifyFp();
+    final data = await _searchGet(
+      '/aweme/v1/web/general/search/single/',
+      {
+        'search_channel': 'aweme_general',
+        'keyword': trimmed,
+        'search_source': 'normal_search',
+        'query_correct_type': '1',
+        'is_filter_search': '0',
+        'from_group_id': '',
+        'offset': offset,
+        'count': '$count',
+        'list_type': 'single',
+        if (searchId.isNotEmpty) 'search_id': searchId,
+        if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
+        if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      },
+      referer:
+          'https://www.douyin.com/search/${Uri.encodeComponent(trimmed)}'
+          '?type=general',
+    );
+    _ensureSearchReadable(data);
+    final rows = <Object?>[
+      if (data['data'] is List) ...(data['data'] as List),
+      if (data['data_list'] is List) ...(data['data_list'] as List),
+    ];
+    final seen = <String>{};
+    final mixes = <MixSummary>[];
+    void collect(Object? value, int depth) {
+      if (depth > 3 || value is! Map) return;
+      final map = _map(value);
+      final mix = map['aweme_mix_info'];
+      if (mix is Map && _map(mix)['mix_id'] != null) {
+        final summary = _mixFrom(_map(mix));
+        if (summary.id.isNotEmpty && seen.add(summary.id)) mixes.add(summary);
+      }
+      final nested = map['aweme_list'] ?? map['data'];
+      if (nested is List) {
+        for (final row in nested) {
+          collect(row, depth + 1);
+        }
+      }
+    }
+
+    for (final row in rows) {
+      collect(row, 0);
+    }
+    final meta = _searchMeta(data, int.tryParse(offset) ?? 0, mixes.length);
+    return MixSearchPage(
+      items: mixes,
+      cursor: meta.cursor,
+      hasMore: meta.hasMore && mixes.isNotEmpty,
+      searchId: meta.searchId,
+    );
+  }
+
+  MixSummary _mixFrom(Map<String, dynamic> mix) {
+    final authorRow = mix['author'] ?? mix['owner'];
+    final previews = <VideoPost>[];
+    final items = mix['mix_items'];
+    if (items is List) {
+      for (final row in items) {
+        final post = VideoPost.tryParse(
+          row is Map ? (row['aweme_info'] ?? row) : null,
+        );
+        if (post != null && post.id.isNotEmpty) previews.add(post);
+      }
+    }
+    return MixSummary(
+      id: _text(mix['mix_id'] ?? mix['id_str'] ?? mix['id']),
+      name: _text(mix['mix_name']).isEmpty
+          ? _text(mix['name']).isEmpty
+              ? '未命名合集'
+              : _text(mix['name'])
+          : _text(mix['mix_name']),
+      coverUrl: mediaUrl(
+        mix['cover_url'] ?? mix['cover'] ?? mix['cover_large'],
+      ),
+      postCount: _int(mix['total_item_count'] ?? mix['item_count']),
+      author: authorRow is Map
+          ? VideoAuthor.fromDouyin(_map(authorRow))
+          : previews.isEmpty
+          ? null
+          : previews.first.author,
+      previewPosts: previews,
+    );
+  }
+
+  /// 合集内作品列表：Web 端合集页 `/collection/{mixId}` 走
+  /// `/aweme/v1/web/mix/detail/`，`aweme_list` 为按集数的作品列表。
+  /// 该接口尚未经真机验证，解析失败时上层展示空态即可。
+  Future<VideoPage> fetchMixPosts(
+    String mixId, {
+    String? cursor,
+    int count = 20,
+  }) async {
+    final trimmed = mixId.trim();
+    if (trimmed.isEmpty) {
+      return const VideoPage(items: [], cursor: null, hasMore: false);
+    }
+    final offset = int.tryParse(cursor ?? '0') ?? 0;
+    await _ensureSession();
+    final verifyFp = _ensureVerifyFp();
+    final data = await _get(
+      '/aweme/v1/web/mix/detail/',
+      {
+        'mix_id': trimmed,
+        'cursor': '$offset',
+        'count': '$count',
+        if (verifyFp.isNotEmpty) 'verifyFp': verifyFp,
+        if (verifyFp.isNotEmpty) 'fp': verifyFp,
+      },
+      referer: 'https://www.douyin.com/collection/$trimmed',
+    );
+    final posts = <VideoPost>[];
+    final list = data['aweme_list'];
+    if (list is List) {
+      for (final row in list) {
+        final post = VideoPost.tryParse(
+          row is Map ? (row['aweme_info'] ?? row) : null,
+        );
+        if (post != null && post.id.isNotEmpty) posts.add(post);
+      }
+    }
+    final start = offset;
+    final reported = _int(data['cursor'] ?? data['next_cursor']);
+    final hasMoreRaw = data['has_more'];
+    final hasMore = hasMoreRaw == true || _int(hasMoreRaw) != 0;
+    return VideoPage(
+      items: posts,
+      cursor: posts.isEmpty
+          ? null
+          : '${reported > start ? reported : start + posts.length}',
+      hasMore: hasMore && posts.isNotEmpty,
+    );
   }
 
   /// 话题（挑战）搜索分页；需要登录 Cookie。

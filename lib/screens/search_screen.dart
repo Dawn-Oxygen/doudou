@@ -16,6 +16,7 @@ import '../widgets/ui_kit.dart';
 import 'author_screen.dart';
 import 'hot_board_screen.dart';
 import 'live_room_screen.dart';
+import 'music_screen.dart';
 import 'remote_posts_screen.dart';
 import 'settings_screen.dart';
 import 'topic_screen.dart';
@@ -91,6 +92,8 @@ enum SearchChannel {
   video('视频', Icons.play_circle_outline_rounded),
   user('用户', Icons.person_search_rounded),
   live('直播', Icons.live_tv_rounded),
+  music('音乐', Icons.music_note_rounded),
+  mix('合集', Icons.video_collection_rounded),
   topic('话题', Icons.tag_rounded);
 
   const SearchChannel(this.label, this.icon);
@@ -386,6 +389,16 @@ class _SearchScreenState extends State<SearchScreen>
           key: ValueKey('live|$_query'),
           keyword: _query,
         );
+      case SearchChannel.music:
+        return _MusicSearchResults(
+          key: ValueKey('music|$_query'),
+          keyword: _query,
+        );
+      case SearchChannel.mix:
+        return _MixSearchResults(
+          key: ValueKey('mix|$_query'),
+          keyword: _query,
+        );
       case SearchChannel.topic:
         return _TopicSearchResults(
           key: ValueKey('topic|$_query'),
@@ -406,8 +419,10 @@ class _ChannelBar extends StatelessWidget {
     return TabBar(
       key: const ValueKey('search_channel_tabs'),
       controller: controller,
-      // 五个等宽频道在 320 宽 + 放大字号下也要放得下图标与两字标签。
-      labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+      // 七个频道等宽排布在 320 宽下必然溢出，改为按内容自适应 + 横向滚动。
+      isScrollable: true,
+      tabAlignment: TabAlignment.start,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 10),
       onTap: (index) => onChanged(SearchChannel.values[index]),
       tabs: [
         for (final channel in SearchChannel.values)
@@ -1122,6 +1137,433 @@ class _FilterOption {
 
   final int value;
   final String label;
+}
+
+class _MusicSearchResults extends StatefulWidget {
+  const _MusicSearchResults({super.key, required this.keyword});
+
+  final String keyword;
+
+  @override
+  State<_MusicSearchResults> createState() => _MusicSearchResultsState();
+}
+
+class _MusicSearchResultsState extends State<_MusicSearchResults> {
+  final _scroll = ScrollController();
+  List<MusicInfo> _musics = const [];
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  String? _error;
+  String _cursor = '0';
+  String _searchId = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.extentAfter < 500) _loadMore();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await AppScope.of(context).api
+          .searchMusicPage(widget.keyword);
+      if (!mounted) return;
+      setState(() {
+        _musics = List.of(page.items);
+        _loading = false;
+        _cursor = page.cursor ?? '';
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && _cursor.isNotEmpty;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '音乐搜索失败，请稍后重试';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore || _cursor.isEmpty) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await AppScope.of(context).api
+          .searchMusicPage(widget.keyword, cursor: _cursor, searchId: _searchId);
+      if (!mounted) return;
+      final known = _musics.map((music) => music.id).toSet();
+      final next = page.cursor ?? '';
+      final advanced = next.isNotEmpty && next != _cursor;
+      setState(() {
+        _musics = [
+          ..._musics,
+          ...page.items.where((music) => known.add(music.id)),
+        ];
+        if (advanced) _cursor = next;
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && advanced;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const LoadingState(label: '正在搜索音乐…');
+    if (_error != null) {
+      return ErrorState(
+        message: _error!,
+        onRetry: _load,
+        actions: _searchRecoveryActions(context, widget.keyword),
+      );
+    }
+    if (_musics.isEmpty) {
+      return const EmptyState(
+        icon: Icons.music_note_rounded,
+        title: '没有找到相关音乐',
+        message: '试试换一个歌名或歌词关键词。',
+      );
+    }
+    return ListView.builder(
+      key: const ValueKey('music_search_list'),
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      itemCount: _musics.length + (_loadingMore ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index >= _musics.length) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
+        final music = _musics[index];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: SurfaceCard(
+            onTap: () => showMusicScreen(
+              context,
+              musicId: music.id,
+              fallbackTitle: music.title,
+            ),
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 56,
+                  height: 56,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: music.coverUrl.isEmpty
+                        ? ColoredBox(
+                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                            child: Icon(
+                              Icons.music_note_rounded,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          )
+                        : PostCover(url: music.coverUrl),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        music.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        music.author.isEmpty ? '未知音乐人' : music.author,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconPill(
+                  icon: Icons.play_arrow_rounded,
+                  label: '${formatCount(music.contentCount)} 次使用',
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MixSearchResults extends StatefulWidget {
+  const _MixSearchResults({super.key, required this.keyword});
+
+  final String keyword;
+
+  @override
+  State<_MixSearchResults> createState() => _MixSearchResultsState();
+}
+
+class _MixSearchResultsState extends State<_MixSearchResults> {
+  final _scroll = ScrollController();
+  List<MixSummary> _mixes = const [];
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _hasMore = true;
+  String? _error;
+  String _cursor = '0';
+  String _searchId = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.extentAfter < 500) _loadMore();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await AppScope.of(context).api.searchMixPage(widget.keyword);
+      if (!mounted) return;
+      setState(() {
+        _mixes = List.of(page.items);
+        _loading = false;
+        _cursor = page.cursor ?? '';
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && _cursor.isNotEmpty;
+      });
+    } on DouyinApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = '合集搜索失败，请稍后重试';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore || _cursor.isEmpty) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await AppScope.of(context).api
+          .searchMixPage(widget.keyword, cursor: _cursor, searchId: _searchId);
+      if (!mounted) return;
+      final known = _mixes.map((mix) => mix.id).toSet();
+      final next = page.cursor ?? '';
+      final advanced = next.isNotEmpty && next != _cursor;
+      setState(() {
+        _mixes = [..._mixes, ...page.items.where((mix) => known.add(mix.id))];
+        if (advanced) _cursor = next;
+        _searchId = page.searchId;
+        _hasMore = page.hasMore && page.items.isNotEmpty && advanced;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const LoadingState(label: '正在搜索合集…');
+    if (_error != null) {
+      return ErrorState(
+        message: _error!,
+        onRetry: _load,
+        actions: _searchRecoveryActions(context, widget.keyword),
+      );
+    }
+    if (_mixes.isEmpty) {
+      return const EmptyState(
+        icon: Icons.video_collection_rounded,
+        title: '没有找到相关合集',
+        message: '试试换一个关键词，或到综合频道查看相关作品。',
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 900
+            ? 4
+            : constraints.maxWidth >= 560
+            ? 3
+            : 2;
+        return CustomScrollView(
+          controller: _scroll,
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, _loadingMore ? 8 : 28),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: 196,
+                ),
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final mix = _mixes[index];
+                  return SurfaceCard(
+                    onTap: () => _openMixPosts(context, mix),
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              PostCover(url: mix.coverUrl),
+                              Positioned(
+                                left: 8,
+                                bottom: 8,
+                                child: CoverBadge(
+                                  icon: Icons.video_collection_rounded,
+                                  label: '${formatCount(mix.postCount)} 集',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                mix.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleSmall,
+                              ),
+                              if (mix.author != null) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  mix.author!.nickname,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }, childCount: _mixes.length),
+              ),
+            ),
+            if (_loadingMore)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: 24),
+                  child: Center(
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _openMixPosts(BuildContext context, MixSummary mix) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _MixPostsScreen(mix: mix),
+      ),
+    );
+  }
+}
+
+/// 合集内作品列表：按集数顺序播放合集作品。
+class _MixPostsScreen extends StatelessWidget {
+  const _MixPostsScreen({required this.mix});
+
+  final MixSummary mix;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(mix.name)),
+      body: RemotePostsView(
+        loader: (controller, cursor) => controller.api.fetchMixPosts(
+          mix.id,
+          cursor: cursor,
+        ),
+        emptyText: '合集暂无作品，或接口尚未返回内容',
+        icon: Icons.video_collection_rounded,
+        title: mix.name,
+      ),
+    );
+  }
 }
 
 class _TopicSearchResults extends StatefulWidget {

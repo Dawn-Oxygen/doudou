@@ -2690,6 +2690,154 @@ void main() {
     expect(page.searchId, 'live-impr-1');
   });
 
+  test('音乐搜索走综合接口 aweme_music 频道并解析 music_info', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/general/search/single/') {
+        return _json({
+          'status_code': 0,
+          'cursor': 15,
+          'has_more': 1,
+          'log_pb': {'impr_id': 'music-impr-1'},
+          'data': [
+            {
+              'type': 1,
+              'music_info': {
+                'id_str': 'music-1',
+                'title': '测试神曲',
+                'author': '音乐人',
+                'cover_large': {
+                  'url_list': ['https://example.com/music-cover.jpg'],
+                },
+                'duration': 30000,
+                'user_count': 52000,
+                'is_original': true,
+              },
+            },
+            // 无 music_info 的卡片应被忽略而不是报错。
+            {'type': 2, 'aweme_info': _aweme()},
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final page = await api.searchMusicPage('神曲');
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/general/search/single/',
+    );
+    expect(request.url.queryParameters['search_channel'], 'aweme_music');
+    expect(request.url.queryParameters['list_type'], 'single');
+    expect(page.items, hasLength(1));
+    final music = page.items.single;
+    expect(music.id, 'music-1');
+    expect(music.title, '测试神曲');
+    expect(music.author, '音乐人');
+    expect(music.coverUrl, 'https://example.com/music-cover.jpg');
+    expect(music.contentCount, 52000);
+    expect(music.isOriginal, isTrue);
+    expect(page.cursor, '15');
+    expect(page.hasMore, isTrue);
+    expect(page.searchId, 'music-impr-1');
+  });
+
+  test('合集搜索提取 aweme_mix_info 卡片并保留作品预览', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/general/search/single/') {
+        return _json({
+          'status_code': 0,
+          'cursor': 15,
+          'has_more': 0,
+          'data': [
+            {
+              'type': 1,
+              'aweme_mix_info': {
+                'mix_id': 'mix-1',
+                'mix_name': '旅行日记',
+                'cover_url': {
+                  'url_list': ['https://example.com/mix-cover.jpg'],
+                },
+                'total_item_count': 12,
+                'author': {'sec_uid': 'sec-1', 'nickname': '合集作者'},
+                'mix_items': [
+                  {'aweme_info': _aweme()},
+                ],
+              },
+            },
+            // 普通作品卡片没有 mix_id，应被忽略。
+            {'type': 1, 'aweme_info': _aweme()},
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final page = await api.searchMixPage('旅行');
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/general/search/single/',
+    );
+    expect(request.url.queryParameters['search_channel'], 'aweme_general');
+    expect(page.items, hasLength(1));
+    final mix = page.items.single;
+    expect(mix.id, 'mix-1');
+    expect(mix.name, '旅行日记');
+    expect(mix.coverUrl, 'https://example.com/mix-cover.jpg');
+    expect(mix.postCount, 12);
+    expect(mix.author?.nickname, '合集作者');
+    expect(mix.previewPosts, hasLength(1));
+    expect(page.hasMore, isFalse);
+  });
+
+  test('合集作品列表解析 mix/detail 的 aweme_list', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.host == 'mcs.zijieapi.com') {
+        return _json({'e': 0, 'web_id': 'webid-123'});
+      }
+      if (request.url.path == '/aweme/v1/web/mix/detail/') {
+        return _json({
+          'status_code': 0,
+          'cursor': 20,
+          'has_more': 1,
+          'aweme_list': [
+            {'aweme_info': _aweme()},
+          ],
+        });
+      }
+      return http.Response('{}', 404);
+    });
+    final api = _api(client);
+    addTearDown(api.close);
+    api.setUserCookie('ttwid=user-ttwid; sessionid=user-session');
+
+    final page = await api.fetchMixPosts('mix-9');
+    final request = captured.singleWhere(
+      (request) => request.url.path == '/aweme/v1/web/mix/detail/',
+    );
+    expect(request.url.queryParameters['mix_id'], 'mix-9');
+    expect(request.url.queryParameters['cursor'], '0');
+    expect(page.items, hasLength(1));
+    expect(page.items.single.id, '7372484719360687401');
+    expect(page.cursor, '20');
+    expect(page.hasMore, isTrue);
+  });
+
   test('直连请求即使捕获票据也不在 HTTP 层附加自制 client-data 与 dtrait 头', () async {
     final captured = <http.Request>[];
     final serverData = base64Encode(
